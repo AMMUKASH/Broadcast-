@@ -163,7 +163,6 @@ async def accounts_cmd(client: Client, message: Message):
     await send_accounts_history(message, is_callback=False)
 
 async def send_accounts_history(message: Message, is_callback: bool = False):
-    """Saare logged-in accounts ki history / list generate karke bhejta hai"""
     if not clients:
         text = "⚠️ **No active accounts found!**\n\nUse `/addaccount` to login accounts."
     else:
@@ -344,6 +343,7 @@ async def handle_ultra_fast_broadcast(client: Client, message: Message):
     )
 
 async def main():
+    print("[*] Starting Bot Initialization...")
     await app.start()
     print("[*] Bot Controller Started using Bot Token.")
     await start_clients()
@@ -351,4 +351,11 @@ async def main():
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    app.run(main())
+    # Fix for Python 3.10+ / 3.14 event loop thread issues
+    if sys.platform == 'win32':
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("[!] Bot stopped manually.")
