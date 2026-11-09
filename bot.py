@@ -9,13 +9,13 @@ from hydrogram.errors import SessionPasswordNeeded
 from config import API_ID, API_HASH, OWNER_ID, BOT_TOKEN, START_IMG, SESSION_DIR
 from keep_alive import run_flask
 
-# Flask server ko background thread mein start karein
+# Flask server ko background thread mein start karein taaki port active rahe
 threading.Thread(target=run_flask, daemon=True).start()
 
 clients = []
 login_states = {}
 
-# Hydrogram Bot Client Initialization
+# Hydrogram Bot Client Initialization inside main / execution block
 app = Client(
     "bot_controller",
     api_id=API_ID,
@@ -343,7 +343,7 @@ async def handle_ultra_fast_broadcast(client: Client, message: Message):
 
     await status_msg.edit(
         f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n\n"
-        f"• **ᴀᴄᴄᴏᴜɴᴛs ᴜsᴇᴅ:** `{len(clients)}`\n"
+        f"• **ᴀᴄᴛɪᴠᴇ ᴀᴄᴄᴏᴜɴᴛs:** `{len(clients)}`\n"
         f"• **sᴜᴄᴄᴇss:** `{total_success}`\n"
         f"• **ꜰᴀɪʟᴇᴅ:** `{total_fail}`"
     )
@@ -354,5 +354,7 @@ async def main():
     print(f"[*] Total loaded broadcast accounts: {len(clients)}")
 
 if __name__ == "__main__":
-    # Startup tasks run karne ke baad app.run() call karein jo long-polling start karega
+    # Custom runner taaki session loading aur app.run() dono clean chalein
+    loop = asyncio.get_event_loop()
+    loop.run_until_complete(main())
     app.run()
