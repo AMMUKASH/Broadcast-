@@ -1,14 +1,6 @@
 import asyncio
 import os
 import sys
-import threading
-
-# Python 3.10+ / 3.14 event loop fix initialization se pehle
-try:
-    loop = asyncio.get_event_loop()
-except RuntimeError:
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
 
 from hydrogram import Client, filters
 from hydrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -16,13 +8,14 @@ from hydrogram.errors import SessionPasswordNeeded
 from config import API_ID, API_HASH, OWNER_ID, BOT_TOKEN, START_IMG, SESSION_DIR
 from keep_alive import keep_alive
 
-# Flask server ko background thread mein run karna taaki port binding timeout na ho
-threading.Thread(target=keep_alive, daemon=True).start()
+# Sabse pehle Flask keep-alive server start karein
+keep_alive()
 
 clients = []
 login_states = {}
 
 async def start_clients():
+    """Startup par sabhi saved userbot session files ko load karta hai"""
     global clients
     clients.clear()
     if not os.path.exists(SESSION_DIR):
@@ -356,10 +349,8 @@ async def main():
     print("[*] Bot Controller Started successfully.")
     await start_clients()
     print(f"[*] Total loaded broadcast accounts: {len(clients)}")
+    # Keep the event loop running indefinitely
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        print("[!] Bot stopped manually.")
+    asyncio.run(main())
