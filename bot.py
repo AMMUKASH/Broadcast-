@@ -2,12 +2,6 @@ import asyncio
 import os
 import sys
 
-# Python 3.10+ event loop fix sabse upar set karein
-try:
-    asyncio.get_event_loop_policy()
-except RuntimeError:
-    asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
-
 from hydrogram import Client, filters
 from hydrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from hydrogram.errors import SessionPasswordNeeded
@@ -352,7 +346,7 @@ async def handle_ultra_fast_broadcast(client: Client, message: Message):
 async def main():
     print("[*] Starting Bot Initialization...")
     await app.start()
-    print("[*] Bot Controller Started using Bot Token.")
+    print("[*] Bot Controller Started using Hydrogram.")
     await start_clients()
     print(f"[*] Total loaded broadcast accounts: {len(clients)}")
     await asyncio.Event().wait()
