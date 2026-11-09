@@ -13,7 +13,7 @@ keep_alive()
 
 clients = []
 login_states = {}
-app = None  # Global app reference
+app = None
 
 async def start_clients():
     """Startup par sabhi saved userbot session files ko load karta hai"""
@@ -38,7 +38,6 @@ async def main():
     global app
     print("[*] Starting Bot Initialization...")
     
-    # Client ko ab async context (main function) ke andar initialize kar rahe hain taaki event loop ka error na aaye
     app = Client(
         "bot_controller",
         api_id=API_ID,
@@ -48,6 +47,7 @@ async def main():
 
     @app.on_message(filters.user(OWNER_ID) & filters.command("start"))
     async def start_cmd(client: Client, message: Message):
+        print(f"[*] Received /start command from Owner ID: {message.from_user.id}")
         welcome_caption = (
             "✨ **ʙʀᴏᴀᴅᴄᴀsᴛ ᴍᴀsᴛᴇʀ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ** ✨\n\n"
             "⚡ **ᴍᴏᴅᴇ:** ʙᴏᴛ ᴛᴏᴋᴇɴ + ᴜʟᴛʀᴀ-ꜰᴀsᴛ ᴄᴏɴᴄᴜʀʀᴇɴᴛ\n\n"
@@ -67,27 +67,37 @@ async def main():
             [InlineKeyboardButton("🛠️ ᴍᴇɴᴜ", callback_data="menu")]
         ])
         
+        # Safe image sending with automatic fallback to text message
+        sent = False
         if START_IMG:
             try:
                 await message.reply_photo(photo=START_IMG, caption=welcome_caption, reply_markup=keyboard)
-                return
-            except Exception:
-                pass
+                sent = True
+            except Exception as e:
+                print(f"[-] Failed to send start photo, falling back to text: {e}")
                 
-        await message.reply(welcome_caption, reply_markup=keyboard)
+        if not sent:
+            await message.reply(welcome_caption, reply_markup=keyboard)
 
     @app.on_callback_query(filters.user(OWNER_ID))
     async def callback_handler(client: Client, callback: CallbackQuery):
         data = callback.data
 
         if data == "add_account":
-            await callback.message.edit_caption(
-                caption=(
+            try:
+                await callback.message.edit_caption(
+                    caption=(
+                        "📲 **sᴇɴᴅ ʏᴏᴜʀ ᴘʜᴏɴᴇ ɴᴜᴍʙᴇʀ ᴡɪᴛʜ ᴄᴏᴜɴᴛʀʏ ᴄᴏᴅᴇ**\n\n"
+                        "_ᴇxᴀᴍᴘʟᴇ:_ `+91xxxxxxxxxx`"
+                    ),
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
+                )
+            except Exception:
+                await callback.message.reply(
                     "📲 **sᴇɴᴅ ʏᴏᴜʀ ᴘʜᴏɴᴇ ɴᴜᴍʙᴇʀ ᴡɪᴛʜ ᴄᴏᴜɴᴛʀʏ ᴄᴏᴅᴇ**\n\n"
-                    "_ᴇxᴀᴍᴘʟᴇ:_ `+91xxxxxxxxxx`"
-                ),
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
-            )
+                    "_ᴇxᴀᴍᴘʟᴇ:_ `+91xxxxxxxxxx`",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
+                )
             login_states[callback.from_user.id] = {"step": "waiting_phone"}
             await callback.answer()
 
@@ -104,7 +114,10 @@ async def main():
                 f"• **sᴛᴀᴛᴜs:** ʀᴜɴɴɪɴɢ sᴍᴏᴏᴛʜʟʏ & ғᴀsᴛ"
             )
             keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
-            await callback.message.edit_caption(caption=stats_text, reply_markup=keyboard)
+            try:
+                await callback.message.edit_caption(caption=stats_text, reply_markup=keyboard)
+            except Exception:
+                await callback.message.reply(stats_text, reply_markup=keyboard)
             await callback.answer()
 
         elif data == "remove_all_cb":
@@ -112,7 +125,10 @@ async def main():
             await callback.answer()
 
         elif data == "update_all_cb":
-            await callback.message.edit_caption(caption="🔄 **ᴜᴘᴅᴀᴛɪɴɢ ᴀɴᴅ ʀᴇsᴛᴀʀᴛɪɴɢ sʏsᴛᴇᴍ...**")
+            try:
+                await callback.message.edit_caption(caption="🔄 **ᴜᴘᴅᴀᴛɪɴɢ ᴀɴᴅ ʀᴇsᴛᴀʀᴛɪɴɢ sʏsᴛᴇᴍ...**")
+            except Exception:
+                await callback.message.reply("🔄 **ᴜᴘᴅᴀᴛɪɴɢ ᴀɴᴅ ʀᴇsᴛᴀʀᴛɪɴɢ sʏsᴛᴇᴍ...**")
             await restart_bot()
 
         elif data == "guide":
@@ -124,7 +140,10 @@ async def main():
                 "4️⃣ **ʙʀᴏᴀᴅᴄᴀsᴛɪɴɢ:** Send any message/media directly to auto-broadcast via all accounts simultaneously!"
             )
             keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
-            await callback.message.edit_caption(caption=guide_text, reply_markup=keyboard)
+            try:
+                await callback.message.edit_caption(caption=guide_text, reply_markup=keyboard)
+            except Exception:
+                await callback.message.reply(guide_text, reply_markup=keyboard)
             await callback.answer()
 
         elif data == "menu":
@@ -140,7 +159,10 @@ async def main():
                 [InlineKeyboardButton("➕ ᴀᴅᴅ ᴀᴄᴄᴏᴜɴᴛ", callback_data="add_account")],
                 [InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]
             ])
-            await callback.message.edit_caption(caption=menu_text, reply_markup=keyboard)
+            try:
+                await callback.message.edit_caption(caption=menu_text, reply_markup=keyboard)
+            except Exception:
+                await callback.message.reply(menu_text, reply_markup=keyboard)
             await callback.answer()
 
         elif data == "back_home":
@@ -161,7 +183,10 @@ async def main():
                  InlineKeyboardButton("🔄 ᴜᴘᴅᴀᴛᴇ ᴀʟʟ", callback_data="update_all_cb")],
                 [InlineKeyboardButton("🛠️ ᴍᴇɴᴜ", callback_data="menu")]
             ])
-            await callback.message.edit_caption(caption=welcome_caption, reply_markup=keyboard)
+            try:
+                await callback.message.edit_caption(caption=welcome_caption, reply_markup=keyboard)
+            except Exception:
+                await callback.message.reply(welcome_caption, reply_markup=keyboard)
             await callback.answer()
 
     @app.on_message(filters.user(OWNER_ID) & filters.command("accounts"))
@@ -186,7 +211,10 @@ async def main():
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("« ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="back_home")]])
         
         if is_callback:
-            await message.edit_caption(caption=text, reply_markup=keyboard)
+            try:
+                await message.edit_caption(caption=text, reply_markup=keyboard)
+            except Exception:
+                await message.reply(text, reply_markup=keyboard)
         else:
             await message.reply(text, reply_markup=keyboard)
 
