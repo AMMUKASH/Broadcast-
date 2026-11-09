@@ -1,16 +1,13 @@
 from flask import Flask
-import threading
+import os
 
 app = Flask(__name__)
 
 @app.route('/')
 def home():
-    return "🤖 Broadcast Bot with Bot Token is Alive and Running!"
-
-def run():
-    app.run(host='0.0.0.0', port=10000)
+    return "🤖 Broadcast Bot is Alive and Running!"
 
 def keep_alive():
-    t = threading.Thread(target=run)
-    t.daemon = True
-    t.start()
+    port = int(os.environ.get("PORT", 10000))
+    # Render ke liye host '0.0.0.0' aur port dynamic / 10000 zaroori hai
+    app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False)
