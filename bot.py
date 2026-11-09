@@ -7,9 +7,9 @@ from hydrogram import Client, filters
 from hydrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from hydrogram.errors import SessionPasswordNeeded
 from config import API_ID, API_HASH, OWNER_ID, BOT_TOKEN, START_IMG, SESSION_DIR
-from keep_alive import run as run_flask
+from keep_alive import run_flask
 
-# Background mein Flask server run karein taaki Render ka port requirement poora ho
+# Flask server ko background thread mein start karein
 threading.Thread(target=run_flask, daemon=True).start()
 
 clients = []
@@ -43,7 +43,7 @@ async def start_clients():
 
 @app.on_message(filters.user(OWNER_ID) & filters.command("start"))
 async def start_cmd(client: Client, message: Message):
-    print(f"[*] Received /start command from Owner: {message.from_user.id}")
+    print(f"[*] Received /start from Owner: {message.from_user.id}")
     welcome_caption = (
         "✨ **ʙʀᴏᴀᴅᴄᴀsᴛ ᴍᴀsᴛᴇʀ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ** ✨\n\n"
         "⚡ **ᴍᴏᴅᴇ:** ʙᴏᴛ ᴛᴏᴋᴇɴ + ᴜʟᴛʀᴀ-ꜰᴀsᴛ ᴄᴏɴᴄᴜʀʀᴇɴᴛ\n\n"
@@ -161,7 +161,7 @@ async def callback_handler(client: Client, callback: CallbackQuery):
             "⚡ **ᴍᴏᴅᴇ:** ʙᴏᴛ ᴛᴏᴋᴇɴ + ᴜʟᴛʀᴀ-ꜰᴀsᴛ ᴄᴏɴᴄᴜʀʀᴇɴᴛ\n\n"
             "┏ ⚙️ **sʏsᴛᴇᴍ sᴛᴀᴛᴜs:** ᴏɴʟɪɴᴇ (ʀᴜɴɴɪɴɢ)\n"
             f"┣ 📱 **ᴀᴄᴛɪᴠᴇ ᴀᴄᴄᴏᴜɴᴛs:** `{len(clients)}`\n"
-            "┗ 🚀 **sᴘᴇᴇᴅ:** ᴍᴀxɪᴍɪᴢᴇᴅ (ᴘᴀʀᴀʟʟᴇʟ ᴇxᴇᴄᴜᴛɪᴏ)},\n\n"
+            "┗ 🚀 **sᴘᴇᴇᴅ:** ᴍᴀxɪᴍɪᴢᴇᴅ (ᴘᴀʀᴀʟʟᴇʟ ᴇxᴇᴄᴜᴛɪᴏɴ)\n\n"
             "_ᴄʜᴏᴏsᴇ ᴀɴ ᴏᴘᴛɪᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ᴘʀᴏᴄᴇᴇᴅ:_"
         )
         keyboard = InlineKeyboardMarkup([
@@ -354,5 +354,5 @@ async def main():
     print(f"[*] Total loaded broadcast accounts: {len(clients)}")
 
 if __name__ == "__main__":
-    # Hydrogram ka native app.run() use karne se long-polling aur event dispatcher 100% properly trigger honge
+    # Startup tasks run karne ke baad app.run() call karein jo long-polling start karega
     app.run()
