@@ -1,9 +1,16 @@
 import asyncio
 import os
 import sys
-from pyrogram import Client, filters
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
-from pyrogram.errors import SessionPasswordNeeded
+
+# Python 3.10+ event loop fix sabse upar set karein
+try:
+    asyncio.get_event_loop_policy()
+except RuntimeError:
+    asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+
+from hydrogram import Client, filters
+from hydrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from hydrogram.errors import SessionPasswordNeeded
 from config import API_ID, API_HASH, OWNER_ID, BOT_TOKEN, START_IMG, SESSION_DIR
 from keep_alive import keep_alive
 
@@ -351,10 +358,6 @@ async def main():
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    # Fix for Python 3.10+ / 3.14 event loop thread issues
-    if sys.platform == 'win32':
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
