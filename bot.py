@@ -65,6 +65,17 @@ async def send_or_edit(
   await message.reply(text, reply_markup=reply_markup)
 
 
+async def _start_single_client(session_name: str, session_path: str):
+  client = Client(session_path, api_id=API_ID, api_hash=API_HASH)
+  try:
+    await client.start()
+    print(f"[+] Loaded session: {session_name}")
+    return client
+  except Exception as e:
+    print(f"[-] Failed session {session_name}: {e}")
+    return None
+
+
 async def start_clients():
   global clients
   clients.clear()
@@ -72,26 +83,40 @@ async def start_clients():
   if not os.path.exists(SESSION_DIR):
     return
 
+  session_tasks = []
   for filename in sorted(os.listdir(SESSION_DIR)):
     if filename.endswith(".session"):
       session_name = filename[:-8]
       session_path = os.path.join(SESSION_DIR, session_name)
-      client = Client(session_path, api_id=API_ID, api_hash=API_HASH)
-      try:
-        await client.start()
-        clients.append(client)
-        print(f"[+] Loaded session: {session_name}")
-      except Exception as e:
-        print(f"[-] Failed session {session_name}: {e}")
+      session_tasks.append(_start_single_client(session_name, session_path))
+
+  if session_tasks:
+    loaded = await asyncio.gather(*session_tasks)
+    clients = [c for c in loaded if c is not None]
+
+
+async def _stop_single_client(acc: Client):
+  try:
+    await acc.stop()
+  except Exception as e:
+    print(f"[-] Error stopping client: {e}")
 
 
 async def stop_all_clients():
-  for acc in clients:
-    try:
-      await acc.stop()
-    except Exception as e:
-      print(f"[-] Error stopping client: {e}")
+  global clients
+  if not clients:
+    return
+  await asyncio.gather(*(_stop_single_client(acc) for acc in clients))
   clients.clear()
+
+
+async def fast_restart_system(app: Client):
+  await asyncio.gather(
+      stop_all_clients(),
+      app.stop(),
+      return_exceptions=True,
+  )
+  os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 async def main():
@@ -164,15 +189,13 @@ async def main():
       await callback.answer()
 
     elif data == "update_all_cb":
+      await callback.answer("⚡ Fast updating all accounts...")
       await send_or_edit(
           callback.message,
-          "🔄 **ᴜᴘᴅᴀᴛɪɴɢ ᴀɴᴅ ʀᴇsᴛᴀʀᴛɪɴɢ sʏsᴛᴇᴍ...**",
+          "⚡ **ꜰᴀsᴛ ᴜᴘᴅᴀᴛɪɴɢ & ʀᴇʟᴏᴀᴅɪɴɢ ᴀʟʟ ᴀᴄᴄᴏᴜɴᴛs...**",
           is_callback=True,
       )
-      await callback.answer()
-      await stop_all_clients()
-      await app.stop()
-      os.execv(sys.executable, [sys.executable, *sys.argv])
+      await fast_restart_system(app)
 
     elif data == "guide":
       guide_text = (
@@ -198,7 +221,7 @@ async def main():
           "• `/addaccount` - ᴅɪʀᴇᴄᴛ ʟᴏɢɪɴ\n"
           "• `/accounts` - ᴠɪᴇᴡ ᴀʟʟ ʟᴏɢɢᴇᴅ-ɪɴ ᴀᴄᴄᴏᴜɴᴛs\n"
           "• `/remove_all` - ʟᴏɢᴏᴜᴛ ᴀʟʟ ᴀᴄᴄᴏᴜɴᴛs\n"
-          "• `/update_all` - ʀᴇsᴛᴀʀᴛ / ᴜᴘᴅᴀᴛᴇ ʙᴏᴛ"
+          "• `/update_all` - ꜰᴀsᴛ ʀᴇʟᴏᴀᴅ & ʀᴇsᴛᴀʀᴛ ʙᴏᴛ"
       )
       menu_kb = InlineKeyboardMarkup([
           [InlineKeyboardButton("➕ ᴀᴅᴅ ᴀᴄᴄᴏᴜɴᴛ", callback_data="add_account")],
@@ -287,11 +310,9 @@ async def main():
   @app.on_message(filters.user(OWNER_ID) & filters.command("update_all"))
   async def update_all_cmd(client: Client, message: Message):
     await message.reply(
-        "🔄 **ᴜᴘᴅᴀᴛɪɴɢ sʏsᴛᴇᴍ & ʀᴇʟᴏᴀᴅɪɴɢ ᴀᴄᴄᴏᴜɴᴛs...**"
+        "⚡ **ꜰᴀsᴛ ᴜᴘᴅᴀᴛɪɴɢ & ʀᴇʟᴏᴀᴅɪɴɢ ᴀʟʟ ᴀᴄᴄᴏᴜɴᴛs...**"
     )
-    await stop_all_clients()
-    await app.stop()
-    os.execv(sys.executable, [sys.executable, *sys.argv])
+    await fast_restart_system(app)
 
   @app.on_message(
       filters.user(OWNER_ID)
@@ -414,8 +435,6 @@ async def main():
     return False
 
   async def broadcast_for_account(acc: Client, source_message: Message):
-    success = 0
-    fail = 0
     group_chat_ids = []
     group_types = {ChatType.GROUP, ChatType.SUPERGROUP}
 
