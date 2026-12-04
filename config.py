@@ -6,7 +6,7 @@ OWNER_ID = int(os.getenv("OWNER_ID", "8724182918"))
 
 # Bot Token (@BotFather se mila hua token)
 BOT_TOKEN = os.getenv(
-    "BOT_TOKEN", "9030248683:AAF7nbnaeLDS_6uI4n4xJSdAMGiYtcySVAw"
+    "BOT_TOKEN", "9114181495:AAHbMhj5p0FXhpaU0T8XMQHZS5bNNvKCIVc"
 )
 
 # Start Image URL
