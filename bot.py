@@ -1,10 +1,9 @@
 import asyncio
 import json
 import os
-import struct
+import random
 import sys
 import threading
-import wave
 
 # Python 3.14+ MainThread event loop fix (Pyrogram import hone se PEHLE hona zaroori hai)
 try:
@@ -16,90 +15,13 @@ except RuntimeError:
   asyncio.set_event_loop(_main_loop)
 
 from pyrogram import Client, filters
-import pyrogram.errors
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
+from pyrogram.raw import functions as raw_functions, types as raw_types
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
 from keep_alive import run_flask
-
-
-def ensure_pytgcalls_errors_patch():
-  """pyrogram.errors mein py-tgcalls ke missing error classes dynamically inject karta hai."""
-  base_err = getattr(pyrogram.errors, "RPCError", Exception)
-  common_names = (
-      "GroupcallForbidden",
-      "GroupcallInvalid",
-      "GroupcallAlreadyJoined",
-      "GroupcallNotJoined",
-      "GroupcallJoinMissing",
-      "GroupcallSsrcInvalid",
-      "GroupcallParticipantsTooMuch",
-      "GroupcallVideoJoinMissing",
-      "CallAlreadyAccepted",
-      "CallAlreadyDeclined",
-      "CallBusy",
-      "CallConnectionFailed",
-      "CallNotFound",
-      "CallProtocolNotSupported",
-      "PhoneCallForbidden",
-      "PhoneCallInvalid",
-  )
-  for err_name in common_names:
-    if not hasattr(pyrogram.errors, err_name):
-      setattr(pyrogram.errors, err_name, type(err_name, (base_err,), {}))
-
-  err_mod = pyrogram.errors
-  orig_getattr = getattr(err_mod, "__getattr__", None)
-
-  def _dynamic_getattr(name: str):
-    if hasattr(err_mod, name):
-      return getattr(err_mod, name)
-    if callable(orig_getattr):
-      try:
-        return orig_getattr(name)
-      except AttributeError:
-        pass
-    if any(k in name for k in ("Groupcall", "Call", "Phone", "RTMP", "Stream")):
-      cls = type(name, (base_err,), {})
-      setattr(err_mod, name, cls)
-      return cls
-    raise AttributeError(f"module 'pyrogram.errors' has no attribute '{name}'")
-
-  err_mod.__getattr__ = _dynamic_getattr
-
-
-ensure_pytgcalls_errors_patch()
-
-try:
-  from pytgcalls import PyTgCalls
-
-  try:
-    from pytgcalls.types import GroupCallConfig, MediaStream
-  except ImportError:
-    GroupCallConfig = None
-    MediaStream = None
-
-  try:
-    from pytgcalls.types.input_stream import AudioPiped
-    from pytgcalls.types.input_stream.quality import HighQualityAudio
-  except ImportError:
-    AudioPiped = None
-    HighQualityAudio = None
-
-  PYTGCALLS_AVAILABLE = True
-except ImportError:
-  PyTgCalls = None
-  GroupCallConfig = None
-  MediaStream = None
-  AudioPiped = None
-  HighQualityAudio = None
-  PYTGCALLS_AVAILABLE = False
-  print(
-      "[!] Warning: 'py-tgcalls' is not installed. /vcjoinall & /vcleaveall"
-      " will not work until installed."
-  )
 
 # Flask server ko background thread mein start karein taaki Render port active rahe
 threading.Thread(target=run_flask, daemon=True).start()
@@ -107,31 +29,9 @@ threading.Thread(target=run_flask, daemon=True).start()
 OWNER_ID = int(OWNER_ID)
 os.makedirs(SESSION_DIR, exist_ok=True)
 DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
-SILENCE_WAV_PATH = os.path.join(SESSION_DIR, "silent_muted_stream.wav")
-
-
-def ensure_silent_wav(path: str) -> str:
-  """Local silent WAV file banata hai taaki external URL fetch fail na ho."""
-  if os.path.exists(path) and os.path.getsize(path) > 44:
-    return path
-  sample_rate = 48000
-  num_channels = 2
-  sampwidth = 2
-  duration_sec = 5
-  total_frames = sample_rate * duration_sec
-  with wave.open(path, "wb") as wf:
-    wf.setnchannels(num_channels)
-    wf.setsampwidth(sampwidth)
-    wf.setframerate(sample_rate)
-    wf.writeframes(struct.pack("<hh", 0, 0) * total_frames)
-  return path
-
-
-SILENCE_AUDIO_PATH = ensure_silent_wav(SILENCE_WAV_PATH)
 
 # Per-user data structures
 user_clients: dict[int, dict[str, Client]] = {}
-vc_clients: dict[int, object] = {}  # id(client) -> PyTgCalls instance
 active_vcs: dict[int, set[tuple[int, int]]] = {}  # user_id -> {(id(client), chat_id)}
 login_states: dict[int, dict] = {}
 pending_broadcasts: dict[int, str] = {}  # user_id -> "groups" | "all"
@@ -251,33 +151,12 @@ async def send_or_edit(
   await message.reply(text, reply_markup=reply_markup)
 
 
-async def _init_vc_for_client(client: Client) -> str | None:
-  if not PYTGCALLS_AVAILABLE or PyTgCalls is None:
-    return "py-tgcalls not installed"
-  ensure_pytgcalls_errors_patch()
-  cid = id(client)
-  if cid in vc_clients:
-    return None
-  try:
-    call = PyTgCalls(client)
-    res = call.start()
-    if asyncio.iscoroutine(res):
-      await res
-    vc_clients[cid] = call
-    return None
-  except Exception as e:
-    err_msg = f"PyTgCalls start error: {e}"
-    print(f"[-] {err_msg}")
-    return err_msg
-
-
 async def _start_single_client(
     user_id: int, session_name: str, session_path: str
 ):
   client = Client(session_path, api_id=API_ID, api_hash=API_HASH)
   try:
     await client.start()
-    await _init_vc_for_client(client)
     user_clients.setdefault(user_id, {})[session_name] = client
     print(f"[+] Loaded session '{session_name}' for user {user_id}")
     return client
@@ -288,7 +167,6 @@ async def _start_single_client(
 
 async def start_clients():
   user_clients.clear()
-  vc_clients.clear()
   active_vcs.clear()
 
   if not os.path.exists(SESSION_DIR):
@@ -324,16 +202,6 @@ async def start_clients():
 
 
 async def _stop_single_client(acc: Client):
-  cid = id(acc)
-  call = vc_clients.pop(cid, None)
-  if call is not None:
-    try:
-      if hasattr(call, "stop"):
-        res = call.stop()
-        if asyncio.iscoroutine(res):
-          await res
-    except Exception:
-      pass
   try:
     await acc.stop()
   except Exception as e:
@@ -364,6 +232,70 @@ async def fast_restart_system(app: Client):
       return_exceptions=True,
   )
   os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+# ================= PYROGRAM RAW VC HELPERS =================
+
+
+async def _get_active_call_pyrogram(
+    acc: Client, chat_id: int
+) -> raw_types.InputGroupCall | None:
+  peer = await acc.resolve_peer(chat_id)
+  if isinstance(peer, raw_types.InputPeerChannel):
+    full_ch = await acc.invoke(
+        raw_functions.channels.GetFullChannel(channel=peer)
+    )
+    call = getattr(full_ch.full_chat, "call", None)
+    if call:
+      return raw_types.InputGroupCall(id=call.id, access_hash=call.access_hash)
+  elif isinstance(peer, raw_types.InputPeerChat):
+    full_chat = await acc.invoke(
+        raw_functions.messages.GetFullChat(chat_id=peer.chat_id)
+    )
+    call = getattr(full_chat.full_chat, "call", None)
+    if call:
+      return raw_types.InputGroupCall(id=call.id, access_hash=call.access_hash)
+  return None
+
+
+async def _join_vc_muted_pyrogram(
+    acc: Client, me, call: raw_types.InputGroupCall
+) -> None:
+  join_as = raw_types.InputPeerUser(
+      user_id=me.id, access_hash=me.access_hash or 0
+  )
+  ssrc = random.randint(100000, 99999999)
+  for _ in range(3):
+    params = raw_types.DataJSON(
+        data=json.dumps({
+            "ufrag": f"ufrag{random.randint(1000, 9999)}",
+            "pwd": f"pwd{random.randint(100000, 999999)}",
+            "fingerprints": [],
+            "ssrc": ssrc,
+        })
+    )
+    try:
+      await acc.invoke(
+          raw_functions.phone.JoinGroupCall(
+              call=call,
+              join_as=join_as,
+              params=params,
+              muted=True,
+              video_stopped=True,
+          )
+      )
+      return
+    except Exception as exc:
+      msg = str(exc).lower()
+      if "ssrc" in msg or "retry" in msg:
+        ssrc = random.randint(100000, 99999999)
+        await asyncio.sleep(0.5)
+        continue
+      raise
+
+
+async def _leave_vc_pyrogram(acc: Client, call: raw_types.InputGroupCall) -> None:
+  await acc.invoke(raw_functions.phone.LeaveGroupCall(call=call, source=0))
 
 
 async def main():
@@ -716,64 +648,27 @@ async def main():
     )
 
   async def _join_single_vc_muted(
-      user_id: int, acc: Client, chat_id: int
+      user_id: int, acc: Client, me, chat_id: int
   ) -> tuple[bool, str | None]:
     cid = id(acc)
-    call = vc_clients.get(cid)
-    if call is None:
-      init_err = await _init_vc_for_client(acc)
-      call = vc_clients.get(cid)
-      if call is None:
-        return False, (init_err or "PyTgCalls unavailable")
-
-    audio_path = ensure_silent_wav(SILENCE_WAV_PATH)
-    last_err = None
-
-    if hasattr(call, "play") and MediaStream is not None:
-      try:
-        stream = MediaStream(audio_path, audio_parameters=None)
-        if GroupCallConfig is not None:
-          await call.play(chat_id, stream, config=GroupCallConfig(muted=True))
-        else:
-          await call.play(chat_id, stream)
-        if hasattr(call, "mute_stream"):
-          try:
-            await call.mute_stream(chat_id)
-          except Exception:
-            pass
-        active_vcs.setdefault(user_id, set()).add((cid, chat_id))
-        return True, None
-      except Exception as e1:
-        last_err = str(e1)
-
-    if hasattr(call, "join_group_call"):
-      try:
-        if AudioPiped is not None:
-          stream_obj = (
-              AudioPiped(audio_path, HighQualityAudio())
-              if HighQualityAudio is not None
-              else AudioPiped(audio_path)
-          )
-        elif MediaStream is not None:
-          stream_obj = MediaStream(audio_path)
-        else:
-          stream_obj = audio_path
-
-        await call.join_group_call(chat_id, stream_obj)
-        if hasattr(call, "mute"):
-          try:
-            await call.mute(chat_id)
-          except Exception:
-            pass
-        active_vcs.setdefault(user_id, set()).add((cid, chat_id))
-        return True, None
-      except Exception as e2:
-        last_err = str(e2)
-
-    print(f"[-] Failed joining VC in chat {chat_id}: {last_err}")
-    return False, (last_err or "No active VC / permission denied")
+    try:
+      call = await _get_active_call_pyrogram(acc, chat_id)
+      if not call:
+        return False, "No active VC"
+      await _join_vc_muted_pyrogram(acc, me, call)
+      active_vcs.setdefault(user_id, set()).add((cid, chat_id))
+      return True, None
+    except Exception as e:
+      err_str = str(e)
+      print(f"[-] Failed joining VC in chat {chat_id}: {err_str}")
+      return False, err_str
 
   async def _vc_join_for_account(user_id: int, acc: Client):
+    try:
+      me = await acc.get_me()
+    except Exception as e:
+      return 0, 0, 0, [f"get_me error: {e}"]
+
     group_chat_ids = []
     group_types = {ChatType.GROUP, ChatType.SUPERGROUP}
     try:
@@ -788,29 +683,21 @@ async def main():
       return 0, 0, 0, []
 
     results = await asyncio.gather(*(
-        _join_single_vc_muted(user_id, acc, chat_id)
+        _join_single_vc_muted(user_id, acc, me, chat_id)
         for chat_id in group_chat_ids
     ))
     joined = sum(1 for ok, _ in results if ok)
-    errors = [err for ok, err in results if not ok and err]
+    errors = [err for ok, err in results if not ok and err and err != "No active VC"]
     failed = len(results) - joined
     return len(group_chat_ids), joined, failed, errors
 
   async def _leave_single_vc(user_id: int, acc: Client, chat_id: int) -> bool:
     cid = id(acc)
-    call = vc_clients.get(cid)
     user_vc_set = active_vcs.setdefault(user_id, set())
-    if call is None:
-      user_vc_set.discard((cid, chat_id))
-      return False
-
     try:
-      if hasattr(call, "leave_call"):
-        await call.leave_call(chat_id)
-      elif hasattr(call, "leave_group_call"):
-        await call.leave_group_call(chat_id)
-      else:
-        return False
+      call = await _get_active_call_pyrogram(acc, chat_id)
+      if call:
+        await _leave_vc_pyrogram(acc, call)
       user_vc_set.discard((cid, chat_id))
       return True
     except Exception as e:
@@ -846,13 +733,6 @@ async def main():
 
   @app.on_message(auth_filter & filters.command("vcjoinall"))
   async def vc_join_all_cmd(client: Client, message: Message):
-    if not PYTGCALLS_AVAILABLE:
-      await message.reply(
-          "❌ **`py-tgcalls` installed nahi hai!**\nInstall karein: `pip install"
-          " py-tgcalls`"
-      )
-      return
-
     uid = message.from_user.id
     my_clients = get_clients_for_user(uid)
     if not my_clients:
@@ -897,13 +777,6 @@ async def main():
 
   @app.on_message(auth_filter & filters.command("vcleaveall"))
   async def vc_leave_all_cmd(client: Client, message: Message):
-    if not PYTGCALLS_AVAILABLE:
-      await message.reply(
-          "❌ **`py-tgcalls` installed nahi hai!**\nInstall karein: `pip install"
-          " py-tgcalls`"
-      )
-      return
-
     uid = message.from_user.id
     my_clients = get_clients_for_user(uid)
     if not my_clients:
@@ -1033,7 +906,6 @@ async def main():
 
         try:
           await temp_client.sign_in(phone_number, phone_code_hash, otp_code)
-          await _init_vc_for_client(temp_client)
           user_clients.setdefault(user_id, {})[session_name] = temp_client
           register_user_session(user_id, session_name)
           login_states.pop(user_id, None)
@@ -1063,7 +935,6 @@ async def main():
 
         try:
           await temp_client.check_password(password)
-          await _init_vc_for_client(temp_client)
           user_clients.setdefault(user_id, {})[session_name] = temp_client
           register_user_session(user_id, session_name)
           login_states.pop(user_id, None)
