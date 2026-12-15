@@ -6,10 +6,10 @@ import sys
 import threading
 import wave
 
-from hydrogram import Client, filters
-from hydrogram.enums import ChatType
-from hydrogram.errors import FloodWait, SessionPasswordNeeded
-from hydrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram import Client, filters
+from pyrogram.enums import ChatType
+from pyrogram.errors import FloodWait, SessionPasswordNeeded
+from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
 from keep_alive import run_flask
@@ -211,14 +211,7 @@ async def _init_vc_for_client(client: Client) -> str | None:
     vc_clients[cid] = call
     return None
   except Exception as e:
-    err_str = str(e)
-    if "Invalid MTProto Client" in err_str:
-      err_msg = (
-          "Invalid MTProto Client: py-tgcalls is incompatible with"
-          " Hydrogram==0.2.0 client"
-      )
-    else:
-      err_msg = f"PyTgCalls start error: {err_str}"
+    err_msg = f"PyTgCalls start error: {e}"
     print(f"[-] {err_msg}")
     return err_msg
 
@@ -1046,7 +1039,6 @@ async def main():
           login_states.pop(user_id, None)
       return
 
-    # Broadcast ONLY jab /broadcast ya /broadcastall ke baad message bheja gaya ho
     if user_id in pending_broadcasts:
       target_mode = pending_broadcasts.pop(user_id)
       await run_broadcast(message, user_id, message, target_mode=target_mode)
