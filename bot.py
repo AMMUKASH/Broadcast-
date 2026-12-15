@@ -9,7 +9,6 @@ import wave
 from hydrogram import Client, filters
 from hydrogram.enums import ChatType
 from hydrogram.errors import FloodWait, SessionPasswordNeeded
-from hydrogram.raw import functions as raw_functions, types as raw_types
 from hydrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
@@ -212,7 +211,14 @@ async def _init_vc_for_client(client: Client) -> str | None:
     vc_clients[cid] = call
     return None
   except Exception as e:
-    err_msg = f"PyTgCalls start error: {e}"
+    err_str = str(e)
+    if "Invalid MTProto Client" in err_str:
+      err_msg = (
+          "Invalid MTProto Client: py-tgcalls is incompatible with"
+          " Hydrogram==0.2.0 client"
+      )
+    else:
+      err_msg = f"PyTgCalls start error: {err_str}"
     print(f"[-] {err_msg}")
     return err_msg
 
@@ -689,7 +695,6 @@ async def main():
     audio_path = ensure_silent_wav(SILENCE_WAV_PATH)
     last_err = None
 
-    # Attempt 1: py-tgcalls v3+ play + GroupCallConfig(muted=True)
     if hasattr(call, "play") and MediaStream is not None:
       try:
         stream = MediaStream(audio_path, audio_parameters=None)
@@ -707,7 +712,6 @@ async def main():
       except Exception as e1:
         last_err = str(e1)
 
-    # Attempt 2: py-tgcalls older join_group_call + AudioPiped
     if hasattr(call, "join_group_call"):
       try:
         if AudioPiped is not None:
