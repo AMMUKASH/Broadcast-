@@ -245,8 +245,11 @@ async def _stop_single_client(acc: Client):
     print(f"[-] Error stopping client: {e}")
 
 
-async def stop_user_clients(user_id: int):
-  active_vcs.pop(user_id, None)
+async def stop_user_clients(user_id: int, clear_vc_state: bool = False):
+  if clear_vc_state:
+    active_vcs.pop(user_id, None)
+    access_data.setdefault("persisted_vcs", {}).pop(str(user_id), None)
+    save_access_data(access_data)
   cmap = user_clients.pop(user_id, {})
   if not cmap:
     return
@@ -254,7 +257,6 @@ async def stop_user_clients(user_id: int):
 
 
 async def stop_all_clients():
-  active_vcs.clear()
   all_c = get_all_clients_flat()
   user_clients.clear()
   if not all_c:
@@ -448,7 +450,7 @@ async def main():
     save_access_data(access_data)
 
     old_sessions = list(user_clients.get(target_id, {}).keys())
-    await stop_user_clients(target_id)
+    await stop_user_clients(target_id, clear_vc_state=True)
     unregister_all_user_sessions(target_id)
     for sname in old_sessions:
       for ext in (".session", ".session-journal"):
@@ -535,7 +537,7 @@ async def main():
           " OTP (`1 2 3 4 5`), and 2FA password.\n"
           "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein.\n"
           "3️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
-          "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleaveall` (`/vcleftall`)."
+          "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleftall`."
       )
       await send_or_edit(
           callback.message, guide_text, reply_markup=back_kb, is_callback=True
@@ -551,7 +553,7 @@ async def main():
           "• `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
           "• `/broadcastall` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ\n"
           "• `/vcjoinall` - ᴊᴏɪɴ & ᴍᴜᴛᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
-          "• `/vcleaveall` (`/vcleftall`) - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
+          "• `/vcleftall` - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
           "• `/remove_all` - ʟᴏɢᴏᴜᴛ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs"
       )
       if uid == OWNER_ID:
@@ -702,6 +704,7 @@ async def main():
       await _join_vc_muted_pyrogram(acc, me, call)
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
       _sync_persisted_vcs(user_id)
+      print(f"[+] Joined VC (muted) in chat {chat_id} for user {user_id}")
       return True, None
     except Exception as e:
       err_str = str(e)
@@ -753,6 +756,7 @@ async def main():
         await _leave_vc_pyrogram(acc, call)
       user_vc_set.discard((cid, chat_id))
       _sync_persisted_vcs(user_id)
+      print(f"[+] Left VC in chat {chat_id} for user {user_id}")
       return True
     except Exception as e:
       print(f"[-] Failed leaving VC in chat {chat_id}: {e}")
@@ -831,8 +835,8 @@ async def main():
         f"{err_note}"
     )
 
-  @app.on_message(auth_filter & filters.command(["vcleaveall", "vcleftall"]))
-  async def vc_leave_all_cmd(client: Client, message: Message):
+  @app.on_message(auth_filter & filters.command("vcleftall"))
+  async def vc_left_all_cmd(client: Client, message: Message):
     uid = message.from_user.id
     my_clients = get_clients_for_user(uid)
     if not my_clients:
@@ -854,7 +858,7 @@ async def main():
     total_failed = sum(r[2] for r in results)
 
     await status_msg.edit(
-        "✅ **ᴠᴄ ʟᴇᴀᴠᴇ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n\n"
+        "✅ **ᴠᴄ ʟᴇꜰᴛ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n\n"
         f"• **ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs:** `{len(my_clients)}`\n"
         f"• **ᴛᴏᴛᴀʟ ᴄʜᴇᴄᴋᴇᴅ:** `{total_checked}`\n"
         f"• **ᴠᴄ ʟᴇꜰᴛ:** `{total_left}`\n"
@@ -868,7 +872,7 @@ async def main():
   async def execute_remove_all(message: Message, user_id: int):
     session_names = list(user_clients.get(user_id, {}).keys())
     count = len(session_names)
-    await stop_user_clients(user_id)
+    await stop_user_clients(user_id, clear_vc_state=True)
     unregister_all_user_sessions(user_id)
 
     for sname in session_names:
@@ -903,7 +907,6 @@ async def main():
           "broadcast",
           "broadcastall",
           "vcjoinall",
-          "vcleaveall",
           "vcleftall",
           "remove_all",
           "update_all",
