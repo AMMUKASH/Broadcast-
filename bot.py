@@ -1,12 +1,15 @@
 import asyncio
 import json
 import os
+import struct
 import sys
 import threading
+import wave
 
 from hydrogram import Client, filters
 from hydrogram.enums import ChatType
 from hydrogram.errors import FloodWait, SessionPasswordNeeded
+from hydrogram.raw import functions as raw_functions, types as raw_types
 from hydrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
@@ -20,11 +23,21 @@ try:
   except ImportError:
     GroupCallConfig = None
     MediaStream = None
+
+  try:
+    from pytgcalls.types.input_stream import AudioPiped
+    from pytgcalls.types.input_stream.quality import HighQualityAudio
+  except ImportError:
+    AudioPiped = None
+    HighQualityAudio = None
+
   PYTGCALLS_AVAILABLE = True
 except ImportError:
   PyTgCalls = None
   GroupCallConfig = None
   MediaStream = None
+  AudioPiped = None
+  HighQualityAudio = None
   PYTGCALLS_AVAILABLE = False
   print(
       "[!] Warning: 'py-tgcalls' is not installed. /vcjoinall & /vcleaveall"
@@ -37,8 +50,27 @@ threading.Thread(target=run_flask, daemon=True).start()
 OWNER_ID = int(OWNER_ID)
 os.makedirs(SESSION_DIR, exist_ok=True)
 DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
+SILENCE_WAV_PATH = os.path.join(SESSION_DIR, "silent_muted_stream.wav")
 
-SILENCE_AUDIO_URL = "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/examples/resources/silence.mp3"
+
+def ensure_silent_wav(path: str) -> str:
+  """Local silent WAV file banata hai taaki external URL fetch fail na ho."""
+  if os.path.exists(path) and os.path.getsize(path) > 44:
+    return path
+  sample_rate = 48000
+  num_channels = 2
+  sampwidth = 2
+  duration_sec = 5
+  total_frames = sample_rate * duration_sec
+  with wave.open(path, "wb") as wf:
+    wf.setnchannels(num_channels)
+    wf.setsampwidth(sampwidth)
+    wf.setframerate(sample_rate)
+    wf.writeframes(struct.pack("<hh", 0, 0) * total_frames)
+  return path
+
+
+SILENCE_AUDIO_PATH = ensure_silent_wav(SILENCE_WAV_PATH)
 
 # Per-user data structures
 user_clients: dict[int, dict[str, Client]] = {}
@@ -120,7 +152,7 @@ def main_panel_caption(user_id: int) -> str:
   return (
       "✨ **ʙʀᴏᴀᴅᴄᴀsᴛ ᴍᴀsᴛᴇʀ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ** ✨\n\n"
       f"👑 **ʀᴏʟᴇ:** `{role}`\n"
-      "⚡ **ᴍᴏᴅᴇ:** ᴘᴇʀ-ᴜsᴇʀ ɪsᴏʟᴀᴛᴇᴅ + ᴜʟᴛʀᴀ-ꜰᴀsᴛ\n\n"
+      "⚡ **ᴍᴏᴅᴇ:** ᴘᴇʀ-ᴜsᴇʀ ɪsᴏʟᴀᴛᴇᴅ + ᴍᴀɴᴜᴀʟ ᴄᴏᴍᴍᴀɴᴅ\n\n"
       "┏ ⚙️ **sʏsᴛᴇᴍ sᴛᴀᴛᴜs:** ᴏɴʟɪɴᴇ (ʀᴜɴɴɪɴɢ)\n"
       f"┣ 📱 **ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs:** `{my_accounts}`\n"
       f"┣ 🎙️ **ʏᴏᴜʀ ᴀᴄᴛɪᴠᴇ ᴠᴄs:** `{my_vcs}`\n"
@@ -166,20 +198,23 @@ async def send_or_edit(
   await message.reply(text, reply_markup=reply_markup)
 
 
-async def _init_vc_for_client(client: Client):
+async def _init_vc_for_client(client: Client) -> str | None:
   if not PYTGCALLS_AVAILABLE or PyTgCalls is None:
-    return
+    return "py-tgcalls not installed"
   cid = id(client)
   if cid in vc_clients:
-    return
+    return None
   try:
     call = PyTgCalls(client)
     res = call.start()
     if asyncio.iscoroutine(res):
       await res
     vc_clients[cid] = call
+    return None
   except Exception as e:
-    print(f"[-] PyTgCalls init failed for client {cid}: {e}")
+    err_msg = f"PyTgCalls start error: {e}"
+    print(f"[-] {err_msg}")
+    return err_msg
 
 
 async def _start_single_client(
@@ -465,7 +500,9 @@ async def main():
 
     elif data == "update_all_cb":
       if uid != OWNER_ID:
-        await callback.answer("⛔ Sirf Owner restart kar sakta hai!", show_alert=True)
+        await callback.answer(
+            "⛔ Sirf Owner restart kar sakta hai!", show_alert=True
+        )
         return
       await callback.answer("⚡ Fast updating all accounts...")
       await send_or_edit(
@@ -479,8 +516,7 @@ async def main():
       guide_text = (
           "📚 **ᴄᴏᴍᴘʟᴇᴛᴇ ᴜsᴇʀ ɢᴜɪᴅᴇ**\n\n"
           "1️⃣ **ᴀᴅᴅɪɴɢ ᴀᴄᴄᴏᴜɴᴛs:** Click `➕ ᴀᴅᴅ ᴀᴄᴄᴏᴜɴᴛ`, send phone number,"
-          " OTP (`1 2 3 4 5`), and 2FA password. Ye ID sirf aapke broadcast/VC"
-          " mein use hogi.\n"
+          " OTP (`1 2 3 4 5`), and 2FA password.\n"
           "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein.\n"
           "3️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
           "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleaveall`."
@@ -641,18 +677,22 @@ async def main():
 
   async def _join_single_vc_muted(
       user_id: int, acc: Client, chat_id: int
-  ) -> bool:
+  ) -> tuple[bool, str | None]:
     cid = id(acc)
     call = vc_clients.get(cid)
     if call is None:
-      await _init_vc_for_client(acc)
+      init_err = await _init_vc_for_client(acc)
       call = vc_clients.get(cid)
-    if call is None:
-      return False
+      if call is None:
+        return False, (init_err or "PyTgCalls unavailable")
 
-    try:
-      if hasattr(call, "play") and MediaStream is not None:
-        stream = MediaStream(SILENCE_AUDIO_URL, audio_parameters=None)
+    audio_path = ensure_silent_wav(SILENCE_WAV_PATH)
+    last_err = None
+
+    # Attempt 1: py-tgcalls v3+ play + GroupCallConfig(muted=True)
+    if hasattr(call, "play") and MediaStream is not None:
+      try:
+        stream = MediaStream(audio_path, audio_parameters=None)
         if GroupCallConfig is not None:
           await call.play(chat_id, stream, config=GroupCallConfig(muted=True))
         else:
@@ -662,26 +702,38 @@ async def main():
             await call.mute_stream(chat_id)
           except Exception:
             pass
-      elif hasattr(call, "join_group_call"):
-        payload = (
-            MediaStream(SILENCE_AUDIO_URL)
-            if MediaStream is not None
-            else SILENCE_AUDIO_URL
-        )
-        await call.join_group_call(chat_id, payload)
+        active_vcs.setdefault(user_id, set()).add((cid, chat_id))
+        return True, None
+      except Exception as e1:
+        last_err = str(e1)
+
+    # Attempt 2: py-tgcalls older join_group_call + AudioPiped
+    if hasattr(call, "join_group_call"):
+      try:
+        if AudioPiped is not None:
+          stream_obj = (
+              AudioPiped(audio_path, HighQualityAudio())
+              if HighQualityAudio is not None
+              else AudioPiped(audio_path)
+          )
+        elif MediaStream is not None:
+          stream_obj = MediaStream(audio_path)
+        else:
+          stream_obj = audio_path
+
+        await call.join_group_call(chat_id, stream_obj)
         if hasattr(call, "mute"):
           try:
             await call.mute(chat_id)
           except Exception:
             pass
-      else:
-        return False
+        active_vcs.setdefault(user_id, set()).add((cid, chat_id))
+        return True, None
+      except Exception as e2:
+        last_err = str(e2)
 
-      active_vcs.setdefault(user_id, set()).add((cid, chat_id))
-      return True
-    except Exception as e:
-      print(f"[-] Failed joining VC in chat {chat_id}: {e}")
-      return False
+    print(f"[-] Failed joining VC in chat {chat_id}: {last_err}")
+    return False, (last_err or "No active VC / permission denied")
 
   async def _vc_join_for_account(user_id: int, acc: Client):
     group_chat_ids = []
@@ -692,18 +744,19 @@ async def main():
           group_chat_ids.append(dialog.chat.id)
     except Exception as e:
       print(f"[-] Error fetching dialogs for VC join: {e}")
-      return 0, 0, 0
+      return 0, 0, 0, [f"Dialog fetch error: {e}"]
 
     if not group_chat_ids:
-      return 0, 0, 0
+      return 0, 0, 0, []
 
     results = await asyncio.gather(*(
         _join_single_vc_muted(user_id, acc, chat_id)
         for chat_id in group_chat_ids
     ))
-    joined = sum(1 for ok in results if ok)
+    joined = sum(1 for ok, _ in results if ok)
+    errors = [err for ok, err in results if not ok and err]
     failed = len(results) - joined
-    return len(group_chat_ids), joined, failed
+    return len(group_chat_ids), joined, failed, errors
 
   async def _leave_single_vc(user_id: int, acc: Client, chat_id: int) -> bool:
     cid = id(acc)
@@ -781,6 +834,19 @@ async def main():
     total_groups = sum(r[0] for r in results)
     total_joined = sum(r[1] for r in results)
     total_failed = sum(r[2] for r in results)
+    sample_errors = []
+    for r in results:
+      for err in r[3]:
+        if err not in sample_errors:
+          sample_errors.append(err)
+        if len(sample_errors) >= 2:
+          break
+      if len(sample_errors) >= 2:
+        break
+
+    err_note = ""
+    if sample_errors and total_joined == 0:
+      err_note = "\n\n⚠️ **Reason:** `" + " | ".join(sample_errors) + "`"
 
     await status_msg.edit(
         "✅ **ᴠᴄ ᴊᴏɪɴ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ (ᴍᴜᴛᴇᴅ)!**\n\n"
@@ -788,6 +854,7 @@ async def main():
         f"• **ᴛᴏᴛᴀʟ ɢʀᴏᴜᴘs:** `{total_groups}`\n"
         f"• **ᴠᴄ ᴊᴏɪɴᴇᴅ (ᴍᴜᴛᴇ):** `{total_joined}`\n"
         f"• **ꜰᴀɪʟᴇᴅ / ɴᴏ ᴀᴄᴛɪᴠᴇ ᴠᴄ:** `{total_failed}`"
+        f"{err_note}"
     )
 
   @app.on_message(auth_filter & filters.command("vcleaveall"))
@@ -858,7 +925,7 @@ async def main():
     )
     await fast_restart_system(app)
 
-  # ================= LOGIN & DIRECT MESSAGE BROADCAST =================
+  # ================= LOGIN & EXPLICIT BROADCAST HANDLER =================
 
   @app.on_message(
       auth_filter
@@ -975,12 +1042,18 @@ async def main():
           login_states.pop(user_id, None)
       return
 
+    # Broadcast ONLY jab /broadcast ya /broadcastall ke baad message bheja gaya ho
     if user_id in pending_broadcasts:
       target_mode = pending_broadcasts.pop(user_id)
       await run_broadcast(message, user_id, message, target_mode=target_mode)
       return
 
-    await run_broadcast(message, user_id, message, target_mode="groups")
+    await message.reply(
+        "ℹ️ **Direct message par broadcast band hai.**\n"
+        "Broadcast karne ke liye pehle command bhejein:\n"
+        "• `/broadcast` — Sirf groups mein\n"
+        "• `/broadcastall` — Groups + private chats mein"
+    )
 
   async def send_to_target(
       acc: Client,
