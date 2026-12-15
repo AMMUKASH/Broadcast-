@@ -16,12 +16,28 @@ except RuntimeError:
   asyncio.set_event_loop(_main_loop)
 
 from pyrogram import Client, filters
+import pyrogram.errors
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
 from keep_alive import run_flask
+
+
+def ensure_groupcall_forbidden_patch():
+  """py-tgcalls ke liye missing GroupcallForbidden error class patch karta hai."""
+  if not hasattr(pyrogram.errors, "GroupcallForbidden"):
+
+    class GroupcallForbidden(pyrogram.errors.RPCError):
+      """Fallback exception when py-tgcalls expects GroupcallForbidden."""
+
+      pass
+
+    pyrogram.errors.GroupcallForbidden = GroupcallForbidden
+
+
+ensure_groupcall_forbidden_patch()
 
 try:
   from pytgcalls import PyTgCalls
@@ -205,6 +221,7 @@ async def send_or_edit(
 async def _init_vc_for_client(client: Client) -> str | None:
   if not PYTGCALLS_AVAILABLE or PyTgCalls is None:
     return "py-tgcalls not installed"
+  ensure_groupcall_forbidden_patch()
   cid = id(client)
   if cid in vc_clients:
     return None
