@@ -6,6 +6,15 @@ import sys
 import threading
 import wave
 
+# Python 3.14+ MainThread event loop fix (Pyrogram import hone se PEHLE hona zaroori hai)
+try:
+  _main_loop = asyncio.get_event_loop()
+  if _main_loop.is_closed():
+    raise RuntimeError("Loop closed")
+except RuntimeError:
+  _main_loop = asyncio.new_event_loop()
+  asyncio.set_event_loop(_main_loop)
+
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
@@ -175,10 +184,6 @@ def main_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
           InlineKeyboardButton("🛠️ ᴍᴇɴᴜ", callback_data="menu"),
       ],
   ]
-  if user_id == OWNER_ID:
-    rows.append([
-        InlineKeyboardButton("🔄 ʀᴇsᴛᴀʀᴛ ʙᴏᴛ", callback_data="update_all_cb")
-    ])
   return InlineKeyboardMarkup(rows)
 
 
@@ -496,20 +501,6 @@ async def main():
     elif data == "remove_all_cb":
       await execute_remove_all(callback.message, uid)
       await callback.answer()
-
-    elif data == "update_all_cb":
-      if uid != OWNER_ID:
-        await callback.answer(
-            "⛔ Sirf Owner restart kar sakta hai!", show_alert=True
-        )
-        return
-      await callback.answer("⚡ Fast updating all accounts...")
-      await send_or_edit(
-          callback.message,
-          "⚡ **ꜰᴀsᴛ ᴜᴘᴅᴀᴛɪɴɢ & ʀᴇʟᴏᴀᴅɪɴɢ ᴀʟʟ ᴀᴄᴄᴏᴜɴᴛs...**",
-          is_callback=True,
-      )
-      await fast_restart_system(app)
 
     elif data == "guide":
       guide_text = (
@@ -1202,7 +1193,7 @@ async def main():
     await start_clients()
     print(f"[*] Total loaded broadcast accounts: {len(get_all_clients_flat())}")
 
-    print("[*] Starting Hydrogram Bot Polling...")
+    print("[*] Starting Pyrogram Bot Polling...")
     await app.start()
     print("[*] Bot is fully running and listening for commands!")
     await asyncio.Event().wait()
