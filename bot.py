@@ -39,15 +39,16 @@ pending_broadcasts: dict[int, str] = {}  # user_id -> "groups" | "all"
 
 def load_access_data() -> dict:
   if not os.path.exists(DATA_FILE):
-    return {"sudo_users": [], "user_sessions": {}}
+    return {"sudo_users": [], "user_sessions": {}, "persisted_vcs": {}}
   try:
     with open(DATA_FILE, "r", encoding="utf-8") as f:
       data = json.load(f)
       data.setdefault("sudo_users", [])
       data.setdefault("user_sessions", {})
+      data.setdefault("persisted_vcs", {})
       return data
   except Exception:
-    return {"sudo_users": [], "user_sessions": {}}
+    return {"sudo_users": [], "user_sessions": {}, "persisted_vcs": {}}
 
 
 def save_access_data(data: dict):
@@ -56,6 +57,37 @@ def save_access_data(data: dict):
 
 
 access_data = load_access_data()
+
+
+def _sync_persisted_vcs(user_id: int):
+  uid_str = str(user_id)
+  p_map = access_data.setdefault("persisted_vcs", {})
+  client_map = user_clients.get(user_id, {})
+  id_to_name = {id(acc): sname for sname, acc in client_map.items()}
+
+  entries = []
+  for cid, chat_id in active_vcs.get(user_id, set()):
+    sname = id_to_name.get(cid)
+    if sname:
+      entries.append([sname, chat_id])
+
+  p_map[uid_str] = entries
+  save_access_data(access_data)
+
+
+def _restore_persisted_vcs_for_user(user_id: int):
+  uid_str = str(user_id)
+  saved = access_data.get("persisted_vcs", {}).get(uid_str, [])
+  client_map = user_clients.get(user_id, {})
+  restored = set()
+  for item in saved:
+    if isinstance(item, (list, tuple)) and len(item) == 2:
+      sname, chat_id = item[0], int(item[1])
+      acc = client_map.get(sname)
+      if acc:
+        restored.add((id(acc), chat_id))
+  if restored:
+    active_vcs[user_id] = restored
 
 
 def get_sudo_users() -> set[int]:
@@ -99,7 +131,9 @@ def unregister_all_user_sessions(user_id: int):
   sessions_map = access_data.setdefault("user_sessions", {})
   if uid_str in sessions_map:
     sessions_map[uid_str] = []
-    save_access_data(access_data)
+  p_map = access_data.setdefault("persisted_vcs", {})
+  p_map.pop(uid_str, None)
+  save_access_data(access_data)
 
 
 def main_panel_caption(user_id: int) -> str:
@@ -200,6 +234,9 @@ async def start_clients():
   if session_tasks:
     await asyncio.gather(*session_tasks)
 
+  for uid in list(user_clients.keys()):
+    _restore_persisted_vcs_for_user(uid)
+
 
 async def _stop_single_client(acc: Client):
   try:
@@ -261,9 +298,16 @@ async def _get_active_call_pyrogram(
 async def _join_vc_muted_pyrogram(
     acc: Client, me, call: raw_types.InputGroupCall
 ) -> None:
-  join_as = raw_types.InputPeerUser(
-      user_id=me.id, access_hash=me.access_hash or 0
-  )
+  try:
+    peer = await acc.resolve_peer(me.id)
+    join_as = (
+        peer
+        if isinstance(peer, raw_types.InputPeerUser)
+        else raw_types.InputPeerSelf()
+    )
+  except Exception:
+    join_as = raw_types.InputPeerSelf()
+
   ssrc = random.randint(100000, 99999999)
   for _ in range(3):
     params = raw_types.DataJSON(
@@ -491,7 +535,7 @@ async def main():
           " OTP (`1 2 3 4 5`), and 2FA password.\n"
           "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein.\n"
           "3️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
-          "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleaveall`."
+          "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleaveall` (`/vcleftall`)."
       )
       await send_or_edit(
           callback.message, guide_text, reply_markup=back_kb, is_callback=True
@@ -507,7 +551,7 @@ async def main():
           "• `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
           "• `/broadcastall` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ\n"
           "• `/vcjoinall` - ᴊᴏɪɴ & ᴍᴜᴛᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
-          "• `/vcleaveall` - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
+          "• `/vcleaveall` (`/vcleftall`) - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ʏᴏᴜʀ ɢʀᴏᴜᴘs\n"
           "• `/remove_all` - ʟᴏɢᴏᴜᴛ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs"
       )
       if uid == OWNER_ID:
@@ -657,6 +701,7 @@ async def main():
         return False, "No active VC"
       await _join_vc_muted_pyrogram(acc, me, call)
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
+      _sync_persisted_vcs(user_id)
       return True, None
     except Exception as e:
       err_str = str(e)
@@ -682,13 +727,21 @@ async def main():
     if not group_chat_ids:
       return 0, 0, 0, []
 
-    results = await asyncio.gather(*(
-        _join_single_vc_muted(user_id, acc, me, chat_id)
-        for chat_id in group_chat_ids
-    ))
-    joined = sum(1 for ok, _ in results if ok)
-    errors = [err for ok, err in results if not ok and err and err != "No active VC"]
-    failed = len(results) - joined
+    joined = 0
+    errors = []
+    for idx, chat_id in enumerate(group_chat_ids, 1):
+      ok, err = await _join_single_vc_muted(user_id, acc, me, chat_id)
+      if ok:
+        joined += 1
+      elif err and err != "No active VC" and err not in errors:
+        errors.append(err)
+
+      if idx < len(group_chat_ids):
+        await asyncio.sleep(random.uniform(1.5, 3.0))
+        if idx % 10 == 0:
+          await asyncio.sleep(4.5)
+
+    failed = len(group_chat_ids) - joined
     return len(group_chat_ids), joined, failed, errors
 
   async def _leave_single_vc(user_id: int, acc: Client, chat_id: int) -> bool:
@@ -699,13 +752,16 @@ async def main():
       if call:
         await _leave_vc_pyrogram(acc, call)
       user_vc_set.discard((cid, chat_id))
+      _sync_persisted_vcs(user_id)
       return True
     except Exception as e:
       print(f"[-] Failed leaving VC in chat {chat_id}: {e}")
       user_vc_set.discard((cid, chat_id))
+      _sync_persisted_vcs(user_id)
       return False
 
   async def _vc_leave_for_account(user_id: int, acc: Client):
+    _restore_persisted_vcs_for_user(user_id)
     cid = id(acc)
     user_vc_set = active_vcs.get(user_id, set())
     tracked_chats = [
@@ -775,7 +831,7 @@ async def main():
         f"{err_note}"
     )
 
-  @app.on_message(auth_filter & filters.command("vcleaveall"))
+  @app.on_message(auth_filter & filters.command(["vcleaveall", "vcleftall"]))
   async def vc_leave_all_cmd(client: Client, message: Message):
     uid = message.from_user.id
     my_clients = get_clients_for_user(uid)
@@ -848,6 +904,7 @@ async def main():
           "broadcastall",
           "vcjoinall",
           "vcleaveall",
+          "vcleftall",
           "remove_all",
           "update_all",
           "addsudo",
@@ -1021,14 +1078,20 @@ async def main():
     if not target_chat_ids:
       return 0, 0, 0
 
-    results = await asyncio.gather(*(
-        send_to_target(
-            acc, chat_id, source_message=source_message, plain_text=plain_text
-        )
-        for chat_id in target_chat_ids
-    ))
-    success = sum(1 for ok in results if ok)
-    fail = len(results) - success
+    success = 0
+    for idx, chat_id in enumerate(target_chat_ids, 1):
+      ok = await send_to_target(
+          acc, chat_id, source_message=source_message, plain_text=plain_text
+      )
+      if ok:
+        success += 1
+
+      if idx < len(target_chat_ids):
+        await asyncio.sleep(random.uniform(1.5, 3.0))
+        if idx % 10 == 0:
+          await asyncio.sleep(4.5)
+
+    fail = len(target_chat_ids) - success
     return len(target_chat_ids), success, fail
 
   async def run_broadcast(
