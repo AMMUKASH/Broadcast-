@@ -17,8 +17,16 @@ except RuntimeError:
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
-from pyrogram.raw import functions as raw_functions, types as raw_types
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+try:
+  from pytgcalls import PyTgCalls
+  from pytgcalls.types import AudioQuality, MediaStream, VideoQuality
+except ImportError:
+  PyTgCalls = None
+  MediaStream = None
+  AudioQuality = None
+  VideoQuality = None
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
 from keep_alive import run_flask
@@ -32,6 +40,7 @@ DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
 
 # Per-user data structures
 user_clients: dict[int, dict[str, Client]] = {}
+user_calls: dict[int, dict[str, PyTgCalls]] = {}
 active_vcs: dict[int, set[tuple[int, int]]] = {}  # user_id -> {(id(client), chat_id)}
 login_states: dict[int, dict] = {}
 pending_broadcasts: dict[int, str] = {}  # user_id -> "groups" | "all"
@@ -185,6 +194,45 @@ async def send_or_edit(
   await message.reply(text, reply_markup=reply_markup)
 
 
+# ================= PY-TGCALLS HELPERS =================
+
+
+async def _start_call_client(user_id: int, session_name: str, client: Client):
+  if PyTgCalls is None:
+    print("[-] py-tgcalls is not installed. Install with: pip install py-tgcalls")
+    return None
+  vc = PyTgCalls(client)
+  await vc.start()
+  user_calls.setdefault(user_id, {})[session_name] = vc
+  return vc
+
+
+def _get_call_client(user_id: int, acc: Client) -> PyTgCalls | None:
+  cmap = user_clients.get(user_id, {})
+  call_map = user_calls.get(user_id, {})
+  for sname, client in cmap.items():
+    if id(client) == id(acc):
+      return call_map.get(sname)
+  return None
+
+
+async def _join_vc_muted_tgcalls(vc: PyTgCalls, chat_id: int) -> None:
+  # Muted / silent stream join (py-tgcalls v2 MediaStream or v1 fallback)
+  if MediaStream is not None and AudioQuality is not None:
+    stream = MediaStream(
+        "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/example/resources/silence.mp3",
+        audio_parameters=AudioQuality.HIGH,
+        video_flags=MediaStream.Flags.IGNORE,
+    )
+    await vc.join_group_call(chat_id, stream)
+  else:
+    await vc.join_group_call(chat_id, None)
+
+
+async def _leave_vc_tgcalls(vc: PyTgCalls, chat_id: int) -> None:
+  await vc.leave_group_call(chat_id)
+
+
 async def _start_single_client(
     user_id: int, session_name: str, session_path: str
 ):
@@ -192,6 +240,10 @@ async def _start_single_client(
   try:
     await client.start()
     user_clients.setdefault(user_id, {})[session_name] = client
+    try:
+      await _start_call_client(user_id, session_name, client)
+    except Exception as vc_err:
+      print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
     print(f"[+] Loaded session '{session_name}' for user {user_id}")
     return client
   except Exception as e:
@@ -201,6 +253,7 @@ async def _start_single_client(
 
 async def start_clients():
   user_clients.clear()
+  user_calls.clear()
   active_vcs.clear()
 
   if not os.path.exists(SESSION_DIR):
@@ -250,6 +303,7 @@ async def stop_user_clients(user_id: int, clear_vc_state: bool = False):
     active_vcs.pop(user_id, None)
     access_data.setdefault("persisted_vcs", {}).pop(str(user_id), None)
     save_access_data(access_data)
+  user_calls.pop(user_id, None)
   cmap = user_clients.pop(user_id, {})
   if not cmap:
     return
@@ -259,6 +313,7 @@ async def stop_user_clients(user_id: int, clear_vc_state: bool = False):
 async def stop_all_clients():
   all_c = get_all_clients_flat()
   user_clients.clear()
+  user_calls.clear()
   if not all_c:
     return
   await asyncio.gather(*(_stop_single_client(acc) for acc in all_c))
@@ -271,77 +326,6 @@ async def fast_restart_system(app: Client):
       return_exceptions=True,
   )
   os.execv(sys.executable, [sys.executable, *sys.argv])
-
-
-# ================= PYROGRAM RAW VC HELPERS =================
-
-
-async def _get_active_call_pyrogram(
-    acc: Client, chat_id: int
-) -> raw_types.InputGroupCall | None:
-  peer = await acc.resolve_peer(chat_id)
-  if isinstance(peer, raw_types.InputPeerChannel):
-    full_ch = await acc.invoke(
-        raw_functions.channels.GetFullChannel(channel=peer)
-    )
-    call = getattr(full_ch.full_chat, "call", None)
-    if call:
-      return raw_types.InputGroupCall(id=call.id, access_hash=call.access_hash)
-  elif isinstance(peer, raw_types.InputPeerChat):
-    full_chat = await acc.invoke(
-        raw_functions.messages.GetFullChat(chat_id=peer.chat_id)
-    )
-    call = getattr(full_chat.full_chat, "call", None)
-    if call:
-      return raw_types.InputGroupCall(id=call.id, access_hash=call.access_hash)
-  return None
-
-
-async def _join_vc_muted_pyrogram(
-    acc: Client, me, call: raw_types.InputGroupCall
-) -> None:
-  try:
-    peer = await acc.resolve_peer(me.id)
-    join_as = (
-        peer
-        if isinstance(peer, raw_types.InputPeerUser)
-        else raw_types.InputPeerSelf()
-    )
-  except Exception:
-    join_as = raw_types.InputPeerSelf()
-
-  ssrc = random.randint(100000, 99999999)
-  for _ in range(3):
-    params = raw_types.DataJSON(
-        data=json.dumps({
-            "ufrag": f"ufrag{random.randint(1000, 9999)}",
-            "pwd": f"pwd{random.randint(100000, 999999)}",
-            "fingerprints": [],
-            "ssrc": ssrc,
-        })
-    )
-    try:
-      await acc.invoke(
-          raw_functions.phone.JoinGroupCall(
-              call=call,
-              join_as=join_as,
-              params=params,
-              muted=True,
-              video_stopped=True,
-          )
-      )
-      return
-    except Exception as exc:
-      msg = str(exc).lower()
-      if "ssrc" in msg or "retry" in msg:
-        ssrc = random.randint(100000, 99999999)
-        await asyncio.sleep(0.5)
-        continue
-      raise
-
-
-async def _leave_vc_pyrogram(acc: Client, call: raw_types.InputGroupCall) -> None:
-  await acc.invoke(raw_functions.phone.LeaveGroupCall(call=call, source=0))
 
 
 async def main():
@@ -694,17 +678,17 @@ async def main():
     )
 
   async def _join_single_vc_muted(
-      user_id: int, acc: Client, me, chat_id: int
+      user_id: int, acc: Client, chat_id: int
   ) -> tuple[bool, str | None]:
     cid = id(acc)
+    vc = _get_call_client(user_id, acc)
+    if vc is None:
+      return False, "PyTgCalls not initialized"
     try:
-      call = await _get_active_call_pyrogram(acc, chat_id)
-      if not call:
-        return False, "No active VC"
-      await _join_vc_muted_pyrogram(acc, me, call)
+      await _join_vc_muted_tgcalls(vc, chat_id)
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
       _sync_persisted_vcs(user_id)
-      print(f"[+] Joined VC (muted) in chat {chat_id} for user {user_id}")
+      print(f"[+] Joined VC (PyTgCalls) in chat {chat_id} for user {user_id}")
       return True, None
     except Exception as e:
       err_str = str(e)
@@ -712,11 +696,6 @@ async def main():
       return False, err_str
 
   async def _vc_join_for_account(user_id: int, acc: Client):
-    try:
-      me = await acc.get_me()
-    except Exception as e:
-      return 0, 0, 0, [f"get_me error: {e}"]
-
     group_chat_ids = []
     group_types = {ChatType.GROUP, ChatType.SUPERGROUP}
     try:
@@ -733,10 +712,10 @@ async def main():
     joined = 0
     errors = []
     for idx, chat_id in enumerate(group_chat_ids, 1):
-      ok, err = await _join_single_vc_muted(user_id, acc, me, chat_id)
+      ok, err = await _join_single_vc_muted(user_id, acc, chat_id)
       if ok:
         joined += 1
-      elif err and err != "No active VC" and err not in errors:
+      elif err and err not in errors:
         errors.append(err)
 
       if idx < len(group_chat_ids):
@@ -750,10 +729,10 @@ async def main():
   async def _leave_single_vc(user_id: int, acc: Client, chat_id: int) -> bool:
     cid = id(acc)
     user_vc_set = active_vcs.setdefault(user_id, set())
+    vc = _get_call_client(user_id, acc)
     try:
-      call = await _get_active_call_pyrogram(acc, chat_id)
-      if call:
-        await _leave_vc_pyrogram(acc, call)
+      if vc is not None:
+        await _leave_vc_tgcalls(vc, chat_id)
       user_vc_set.discard((cid, chat_id))
       _sync_persisted_vcs(user_id)
       print(f"[+] Left VC in chat {chat_id} for user {user_id}")
@@ -967,6 +946,10 @@ async def main():
         try:
           await temp_client.sign_in(phone_number, phone_code_hash, otp_code)
           user_clients.setdefault(user_id, {})[session_name] = temp_client
+          try:
+            await _start_call_client(user_id, session_name, temp_client)
+          except Exception as vc_err:
+            print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
           register_user_session(user_id, session_name)
           login_states.pop(user_id, None)
           await message.reply(
@@ -996,6 +979,10 @@ async def main():
         try:
           await temp_client.check_password(password)
           user_clients.setdefault(user_id, {})[session_name] = temp_client
+          try:
+            await _start_call_client(user_id, session_name, temp_client)
+          except Exception as vc_err:
+            print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
           register_user_session(user_id, session_name)
           login_states.pop(user_id, None)
           await message.reply(
