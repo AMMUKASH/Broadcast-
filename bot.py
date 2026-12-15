@@ -25,19 +25,52 @@ from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
 from keep_alive import run_flask
 
 
-def ensure_groupcall_forbidden_patch():
-  """py-tgcalls ke liye missing GroupcallForbidden error class patch karta hai."""
-  if not hasattr(pyrogram.errors, "GroupcallForbidden"):
+def ensure_pytgcalls_errors_patch():
+  """pyrogram.errors mein py-tgcalls ke missing error classes dynamically inject karta hai."""
+  base_err = getattr(pyrogram.errors, "RPCError", Exception)
+  common_names = (
+      "GroupcallForbidden",
+      "GroupcallInvalid",
+      "GroupcallAlreadyJoined",
+      "GroupcallNotJoined",
+      "GroupcallJoinMissing",
+      "GroupcallSsrcInvalid",
+      "GroupcallParticipantsTooMuch",
+      "GroupcallVideoJoinMissing",
+      "CallAlreadyAccepted",
+      "CallAlreadyDeclined",
+      "CallBusy",
+      "CallConnectionFailed",
+      "CallNotFound",
+      "CallProtocolNotSupported",
+      "PhoneCallForbidden",
+      "PhoneCallInvalid",
+  )
+  for err_name in common_names:
+    if not hasattr(pyrogram.errors, err_name):
+      setattr(pyrogram.errors, err_name, type(err_name, (base_err,), {}))
 
-    class GroupcallForbidden(pyrogram.errors.RPCError):
-      """Fallback exception when py-tgcalls expects GroupcallForbidden."""
+  err_mod = pyrogram.errors
+  orig_getattr = getattr(err_mod, "__getattr__", None)
 
-      pass
+  def _dynamic_getattr(name: str):
+    if hasattr(err_mod, name):
+      return getattr(err_mod, name)
+    if callable(orig_getattr):
+      try:
+        return orig_getattr(name)
+      except AttributeError:
+        pass
+    if any(k in name for k in ("Groupcall", "Call", "Phone", "RTMP", "Stream")):
+      cls = type(name, (base_err,), {})
+      setattr(err_mod, name, cls)
+      return cls
+    raise AttributeError(f"module 'pyrogram.errors' has no attribute '{name}'")
 
-    pyrogram.errors.GroupcallForbidden = GroupcallForbidden
+  err_mod.__getattr__ = _dynamic_getattr
 
 
-ensure_groupcall_forbidden_patch()
+ensure_pytgcalls_errors_patch()
 
 try:
   from pytgcalls import PyTgCalls
@@ -221,7 +254,7 @@ async def send_or_edit(
 async def _init_vc_for_client(client: Client) -> str | None:
   if not PYTGCALLS_AVAILABLE or PyTgCalls is None:
     return "py-tgcalls not installed"
-  ensure_groupcall_forbidden_patch()
+  ensure_pytgcalls_errors_patch()
   cid = id(client)
   if cid in vc_clients:
     return None
