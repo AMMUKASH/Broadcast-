@@ -14,10 +14,17 @@ from keep_alive import run_flask
 
 try:
   from pytgcalls import PyTgCalls
-  from pytgcalls.types import GroupCallConfig, MediaStream
 
+  try:
+    from pytgcalls.types import GroupCallConfig, MediaStream
+  except ImportError:
+    GroupCallConfig = None
+    MediaStream = None
   PYTGCALLS_AVAILABLE = True
 except ImportError:
+  PyTgCalls = None
+  GroupCallConfig = None
+  MediaStream = None
   PYTGCALLS_AVAILABLE = False
   print(
       "[!] Warning: 'py-tgcalls' is not installed. /vcjoinall & /vcleaveall"
@@ -31,10 +38,11 @@ OWNER_ID = int(OWNER_ID)
 os.makedirs(SESSION_DIR, exist_ok=True)
 DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
 
+SILENCE_AUDIO_URL = "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/examples/resources/silence.mp3"
+
 # Per-user data structures
-# user_clients: {user_id: {session_name: Client}}
 user_clients: dict[int, dict[str, Client]] = {}
-vc_clients: dict[int, "PyTgCalls"] = {}  # id(client) -> PyTgCalls instance
+vc_clients: dict[int, object] = {}  # id(client) -> PyTgCalls instance
 active_vcs: dict[int, set[tuple[int, int]]] = {}  # user_id -> {(id(client), chat_id)}
 login_states: dict[int, dict] = {}
 pending_broadcasts: dict[int, str] = {}  # user_id -> "groups" | "all"
@@ -159,14 +167,19 @@ async def send_or_edit(
 
 
 async def _init_vc_for_client(client: Client):
-  if not PYTGCALLS_AVAILABLE:
+  if not PYTGCALLS_AVAILABLE or PyTgCalls is None:
     return
   cid = id(client)
   if cid in vc_clients:
     return
-  call = PyTgCalls(client)
-  await call.start()
-  vc_clients[cid] = call
+  try:
+    call = PyTgCalls(client)
+    res = call.start()
+    if asyncio.iscoroutine(res):
+      await res
+    vc_clients[cid] = call
+  except Exception as e:
+    print(f"[-] PyTgCalls init failed for client {cid}: {e}")
 
 
 async def _start_single_client(
@@ -196,7 +209,6 @@ async def start_clients():
   mapped_sessions = set()
   sessions_map = access_data.get("user_sessions", {})
 
-  # Mapped sessions ko unke respective owner/sudo ke saath load karein
   for uid_str, session_list in sessions_map.items():
     uid = int(uid_str)
     for session_name in session_list:
@@ -208,7 +220,6 @@ async def start_clients():
             _start_single_client(uid, session_name, session_path)
         )
 
-  # Purani unmapped .session files (agar koi ho) to OWNER_ID ko assign karein
   for filename in sorted(os.listdir(SESSION_DIR)):
     if filename.endswith(".session"):
       session_name = filename[:-8]
@@ -277,7 +288,6 @@ async def main():
       workdir=SESSION_DIR,
   )
 
-  # Unauthorized users ko ignore/block karein
   @app.on_message(~auth_filter)
   async def unauthorized_msg(client: Client, message: Message):
     if message.chat.type == ChatType.PRIVATE:
@@ -372,7 +382,6 @@ async def main():
     sudos.remove(target_id)
     save_access_data(access_data)
 
-    # Sudo hatane par uske sessions stop & clean kar dein
     old_sessions = list(user_clients.get(target_id, {}).keys())
     await stop_user_clients(target_id)
     unregister_all_user_sessions(target_id)
@@ -642,37 +651,34 @@ async def main():
       return False
 
     try:
-      await call.play(
-          chat_id,
-          MediaStream(
-              "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/examples/resources/silence.mp3",
-              audio_parameters=None,
-          ),
-          config=GroupCallConfig(muted=True),
-      )
-      try:
-        await call.mute_stream(chat_id)
-      except Exception:
-        pass
+      if hasattr(call, "play") and MediaStream is not None:
+        stream = MediaStream(SILENCE_AUDIO_URL, audio_parameters=None)
+        if GroupCallConfig is not None:
+          await call.play(chat_id, stream, config=GroupCallConfig(muted=True))
+        else:
+          await call.play(chat_id, stream)
+        if hasattr(call, "mute_stream"):
+          try:
+            await call.mute_stream(chat_id)
+          except Exception:
+            pass
+      elif hasattr(call, "join_group_call"):
+        payload = (
+            MediaStream(SILENCE_AUDIO_URL)
+            if MediaStream is not None
+            else SILENCE_AUDIO_URL
+        )
+        await call.join_group_call(chat_id, payload)
+        if hasattr(call, "mute"):
+          try:
+            await call.mute(chat_id)
+          except Exception:
+            pass
+      else:
+        return False
+
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
       return True
-    except TypeError:
-      try:
-        await call.join_group_call(
-            chat_id,
-            MediaStream(
-                "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/examples/resources/silence.mp3"
-            ),
-        )
-        try:
-          await call.mute(chat_id)
-        except Exception:
-          pass
-        active_vcs.setdefault(user_id, set()).add((cid, chat_id))
-        return True
-      except Exception as e:
-        print(f"[-] VC join fallback failed for chat {chat_id}: {e}")
-        return False
     except Exception as e:
       print(f"[-] Failed joining VC in chat {chat_id}: {e}")
       return False
@@ -886,7 +892,6 @@ async def main():
         phone_number = message.text.strip()
         state["phone_number"] = phone_number
 
-        # User ID prefix ke saath unique session name taaki 2 users ke sessions clash na karein
         session_name = f"u{user_id}_acc_{phone_number.replace('+', '')}"
         session_path = os.path.join(SESSION_DIR, session_name)
         state["session_name"] = session_name
