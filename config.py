@@ -22,6 +22,17 @@ BOT_TOKEN = os.getenv(
 # Start Image URL
 START_IMG = os.getenv("START_IMG", "https://files.catbox.moe/nlluhz.jpg")
 
+# Update & Support Links
+UPDATE_LINK = os.getenv("UPDATE_LINK", "https://t.me/NovaBot_Update")
+SUPPORT_LINK = os.getenv("SUPPORT_LINK", "https://t.me/+C7gu3hgdX3ljNTZh")
+
+# MongoDB Configuration
+MONGO_URI = os.getenv(
+    "MONGO_URI",
+    "mongodb+srv://gyt31202_db_user:B3WGTyQXfiu4N17D@nova.xrm7mhz.mongodb.net/nova_bot?retryWrites=true&w=majority",
+)
+MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "nova_bot")
+
 SESSION_DIR = os.getenv("SESSION_DIR", "sessions")
 os.makedirs(SESSION_DIR, exist_ok=True)
 
@@ -38,6 +49,19 @@ except Exception as e:
     AudioQuality = None
     MediaStream = None
     PYTGCALLS_IMPORT_ERROR = str(e)
+
+# MongoDB client setup (optional helper if pymongo / motor is installed)
+MONGO_CLIENT = None
+MONGO_DB = None
+MONGO_IMPORT_ERROR: str | None = None
+
+try:
+    from pymongo import MongoClient
+
+    MONGO_CLIENT = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+    MONGO_DB = MONGO_CLIENT[MONGO_DB_NAME]
+except Exception as e:
+    MONGO_IMPORT_ERROR = str(e)
 
 # Shared runtime state
 user_clients: dict[int, dict[str, object]] = {}
