@@ -1,4 +1,14 @@
+import asyncio
 import os
+
+# Python 3.14+ MainThread event loop fix (Pyrogram/Pyrofork import hone se pehle)
+try:
+    MAIN_LOOP = asyncio.get_event_loop()
+    if MAIN_LOOP.is_closed():
+        raise RuntimeError("Loop closed")
+except RuntimeError:
+    MAIN_LOOP = asyncio.new_event_loop()
+    asyncio.set_event_loop(MAIN_LOOP)
 
 API_ID = int(os.getenv("API_ID", "38138069"))
 API_HASH = os.getenv("API_HASH", "2ed313ebcc45cbcf65d1fc736ec71681")
@@ -12,5 +22,26 @@ BOT_TOKEN = os.getenv(
 # Start Image URL
 START_IMG = os.getenv("START_IMG", "https://files.catbox.moe/nlluhz.jpg")
 
-SESSION_DIR = "sessions"
+SESSION_DIR = os.getenv("SESSION_DIR", "sessions")
 os.makedirs(SESSION_DIR, exist_ok=True)
+
+PORT = int(os.getenv("PORT", "8080"))
+DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
+
+# PyTgCalls availability flag
+PYTGCALLS_IMPORT_ERROR: str | None = None
+try:
+    from pytgcalls import PyTgCalls
+    from pytgcalls.types import AudioQuality, MediaStream
+except Exception as e:
+    PyTgCalls = None
+    AudioQuality = None
+    MediaStream = None
+    PYTGCALLS_IMPORT_ERROR = str(e)
+
+# Shared runtime state
+user_clients: dict[int, dict[str, object]] = {}
+user_calls: dict[int, dict[str, object]] = {}
+active_vcs: dict[int, set[tuple[int, int]]] = {}
+login_states: dict[int, dict] = {}
+pending_broadcasts: dict[int, str] = {}
