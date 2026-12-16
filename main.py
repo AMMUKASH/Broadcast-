@@ -28,6 +28,12 @@ def run_flask():
     )
 
 
+async def _load_sessions_and_watcher(bot_app: Client):
+    await start_all_user_clients()
+    register_promo_watcher(bot_app)
+    print("[+] All user sessions & promo watcher ready!")
+
+
 async def main():
     threading.Thread(target=run_flask, daemon=True).start()
 
@@ -55,17 +61,11 @@ async def main():
     print("[+] Bot Controller is Online! Loading user sessions...")
 
     # Load user sessions & start promo watcher in background so bot responds immediately
-    asyncio.create_task(_load_sessions_and_watcher())
+    asyncio.create_task(_load_sessions_and_watcher(app))
 
     await idle()
     await stop_all_clients()
     await app.stop()
-
-
-async def _load_sessions_and_watcher():
-    await start_all_user_clients()
-    register_promo_watcher()
-    print("[+] All user sessions & promo watcher ready!")
 
 
 if __name__ == "__main__":
