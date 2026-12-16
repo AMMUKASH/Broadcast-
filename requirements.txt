@@ -1,4 +1,4 @@
-pyrogram==2.0.106
-tgcrypto==1.2.5
+pyrofork
+tgcrypto
 py-tgcalls
-flask==3.0.3
+flask
