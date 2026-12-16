@@ -1,3 +1,4 @@
+import asyncio
 import threading
 
 from flask import Flask
@@ -45,14 +46,21 @@ async def main():
   )
 
   register_handlers(app)
-  await start_all_user_clients()
-  register_promo_watcher(app)
-
   await app.start()
-  print("[+] Bot is Online & Listening!")
+  print("[+] Bot Controller is Online! Loading user sessions...")
+
+  # Load user sessions & start promo watcher in background so bot responds immediately
+  asyncio.create_task(_load_sessions_and_watcher())
+
   await idle()
   await stop_all_clients()
   await app.stop()
+
+
+async def _load_sessions_and_watcher():
+  await start_all_user_clients()
+  register_promo_watcher()
+  print("[+] All user sessions & promo watcher ready!")
 
 
 if __name__ == "__main__":
