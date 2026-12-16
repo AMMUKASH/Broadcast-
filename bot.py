@@ -19,13 +19,18 @@ from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+PYTGCALLS_IMPORT_ERROR = None
 try:
   from pytgcalls import PyTgCalls
-  from pytgcalls.types import AudioQuality, MediaStream, VideoQuality
-except ImportError:
+except Exception as e:
   PyTgCalls = None
-  MediaStream = None
+  PYTGCALLS_IMPORT_ERROR = str(e)
+
+try:
+  from pytgcalls.types import AudioQuality, MediaStream, VideoQuality
+except Exception:
   AudioQuality = None
+  MediaStream = None
   VideoQuality = None
 
 from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
@@ -40,7 +45,7 @@ DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
 
 # Per-user data structures
 user_clients: dict[int, dict[str, Client]] = {}
-user_calls: dict[int, dict[str, PyTgCalls]] = {}
+user_calls: dict[int, dict[str, object]] = {}
 active_vcs: dict[int, set[tuple[int, int]]] = {}  # user_id -> {(id(client), chat_id)}
 login_states: dict[int, dict] = {}
 pending_broadcasts: dict[int, str] = {}  # user_id -> "groups" | "all"
@@ -199,7 +204,7 @@ async def send_or_edit(
 
 async def _start_call_client(user_id: int, session_name: str, client: Client):
   if PyTgCalls is None:
-    print("[-] py-tgcalls is not installed. Install with: pip install py-tgcalls")
+    print(f"[-] py-tgcalls import error: {PYTGCALLS_IMPORT_ERROR}")
     return None
   vc = PyTgCalls(client)
   await vc.start()
@@ -207,7 +212,7 @@ async def _start_call_client(user_id: int, session_name: str, client: Client):
   return vc
 
 
-def _get_call_client(user_id: int, acc: Client) -> PyTgCalls | None:
+def _get_call_client(user_id: int, acc: Client):
   cmap = user_clients.get(user_id, {})
   call_map = user_calls.get(user_id, {})
   for sname, client in cmap.items():
@@ -216,8 +221,7 @@ def _get_call_client(user_id: int, acc: Client) -> PyTgCalls | None:
   return None
 
 
-async def _join_vc_muted_tgcalls(vc: PyTgCalls, chat_id: int) -> None:
-  # Muted / silent stream join (py-tgcalls v2 MediaStream or v1 fallback)
+async def _join_vc_muted_tgcalls(vc, chat_id: int) -> None:
   if MediaStream is not None and AudioQuality is not None:
     stream = MediaStream(
         "https://raw.githubusercontent.com/pytgcalls/pytgcalls/master/example/resources/silence.mp3",
@@ -229,7 +233,7 @@ async def _join_vc_muted_tgcalls(vc: PyTgCalls, chat_id: int) -> None:
     await vc.join_group_call(chat_id, None)
 
 
-async def _leave_vc_tgcalls(vc: PyTgCalls, chat_id: int) -> None:
+async def _leave_vc_tgcalls(vc, chat_id: int) -> None:
   await vc.leave_group_call(chat_id)
 
 
@@ -330,6 +334,8 @@ async def fast_restart_system(app: Client):
 
 async def main():
   print("[*] Initializing Bot Client...")
+  if PYTGCALLS_IMPORT_ERROR:
+    print(f"[!] Warning: PyTgCalls not available -> {PYTGCALLS_IMPORT_ERROR}")
 
   app = Client(
       "bot_controller",
@@ -683,7 +689,8 @@ async def main():
     cid = id(acc)
     vc = _get_call_client(user_id, acc)
     if vc is None:
-      return False, "PyTgCalls not initialized"
+      err = PYTGCALLS_IMPORT_ERROR or "PyTgCalls not initialized"
+      return False, f"PyTgCalls not initialized ({err})"
     try:
       await _join_vc_muted_tgcalls(vc, chat_id)
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
