@@ -13,7 +13,6 @@ from utils.storage import get_clients_for_user
 
 async def _send_copied_via_userbot(bot_client: Client, acc: Client, chat_id: int, target_msg: Message):
     """Sends a bot message through a userbot account reliably across groups/private chats."""
-    # Peer cache warm-up if needed
     try:
         await acc.get_chat(chat_id)
     except Exception:
@@ -27,7 +26,6 @@ async def _send_copied_via_userbot(bot_client: Client, acc: Client, chat_id: int
             disable_web_page_preview=True,
         )
 
-    # Media handling: download via bot client into temp file, send via userbot, then clean up
     tmp_path = None
     try:
         tmp_path = await bot_client.download_media(target_msg, file_name=tempfile.gettempdir() + "/")
@@ -71,21 +69,26 @@ async def run_broadcast(
         await message.reply("⚠️ **Aapka koi active account nahi hai!**")
         return
 
-    status = await message.reply("🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ sᴛᴀʀᴛᴇᴅ...**")
+    status = await message.reply(f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) sᴛᴀʀᴛᴇᴅ...**")
     sent, failed = 0, 0
     last_error = None
 
-    allowed_types = (
-        {ChatType.GROUP, ChatType.SUPERGROUP}
-        if target_mode == "groups"
-        else {ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}
-    )
+    if target_mode == "groups":
+        allowed_types = {ChatType.GROUP, ChatType.SUPERGROUP}
+    elif target_mode == "pm":
+        allowed_types = {ChatType.PRIVATE}
+    else:
+        allowed_types = {ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}
 
     for acc in my_clients:
         targets = []
         try:
             async for dialog in acc.get_dialogs():
                 if dialog.chat.type in allowed_types:
+                    # Apne hi account (Saved Messages) ko skip karne ke liye check
+                    if target_mode in {"pm", "all"} and dialog.chat.type == ChatType.PRIVATE:
+                        if getattr(dialog.chat, "is_self", False):
+                            continue
                     targets.append(dialog.chat.id)
         except Exception as e:
             last_error = f"Dialogs error: {e}"
@@ -110,7 +113,7 @@ async def run_broadcast(
 
     err_line = f"\n• **ʟᴀsᴛ ᴇʀʀᴏʀ:** `{last_error}`" if last_error and sent == 0 else ""
     await status.edit(
-        f"✅ **ʙʀᴏᴀᴅᴄᴀsᴛ ᴅᴏɴᴇ!**\n"
+        f"✅ **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) ᴅᴏɴᴇ!**\n"
         f"• **sᴇɴᴛ:** `{sent}`\n"
         f"• **ꜰᴀɪʟᴇᴅ:** `{failed}`{err_line}"
     )
