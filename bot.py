@@ -14,6 +14,7 @@ except RuntimeError:
   _main_loop = asyncio.new_event_loop()
   asyncio.set_event_loop(_main_loop)
 
+from flask import Flask
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, SessionPasswordNeeded
@@ -33,13 +34,35 @@ except Exception:
   MediaStream = None
   VideoQuality = None
 
-from config import API_HASH, API_ID, BOT_TOKEN, OWNER_ID, SESSION_DIR, START_IMG
-from keep_alive import run_flask
+# ================= CONFIG & KEEP-ALIVE =================
 
-# Flask server ko background thread mein start karein taaki Render port active rahe
+API_ID = int(os.getenv("API_ID", "0"))
+API_HASH = os.getenv("API_HASH", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+OWNER_ID = int(os.getenv("OWNER_ID", "0"))
+SESSION_DIR = os.getenv("SESSION_DIR", "sessions")
+START_IMG = os.getenv("START_IMG", "")
+PORT = int(os.getenv("PORT", "8080"))
+
+flask_app = Flask(__name__)
+
+
+@flask_app.route("/")
+def home():
+  return "Bot is alive and running!", 200
+
+
+@flask_app.route("/health")
+def health():
+  return "OK", 200
+
+
+def run_flask():
+  flask_app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
+
+
 threading.Thread(target=run_flask, daemon=True).start()
 
-OWNER_ID = int(OWNER_ID)
 os.makedirs(SESSION_DIR, exist_ok=True)
 DATA_FILE = os.path.join(SESSION_DIR, "bot_access_data.json")
 
@@ -1024,198 +1047,4 @@ async def main():
               client=temp_client,
           )
         except Exception as e:
-          await message.reply(f"❌ **2FA Error:** `{e}`")
-          try:
-            await temp_client.disconnect()
-          except Exception:
-            pass
-          login_states.pop(user_id, None)
-      return
-
-    if user_id in pending_broadcasts:
-      target_mode = pending_broadcasts.pop(user_id)
-      await run_broadcast(message, user_id, message, target_mode=target_mode)
-      return
-
-    await message.reply(
-        "ℹ️ **Direct message par broadcast band hai.**\n"
-        "Broadcast karne ke liye pehle command bhejein:\n"
-        "• `/broadcast` — Sirf groups mein\n"
-        "• `/broadcastall` — Groups + private chats mein"
-    )
-
-  async def send_to_target(
-      acc: Client,
-      chat_id: int,
-      source_message: Message | None = None,
-      plain_text: str | None = None,
-  ):
-    broadcast_text = (
-        plain_text
-        if plain_text is not None
-        else (
-            (source_message.text or source_message.caption or "")
-            if source_message
-            else ""
-        )
-    )
-    for _ in range(2):
-      try:
-        if source_message is not None and source_message.media:
-          await acc.copy_message(
-              chat_id=chat_id,
-              from_chat_id=source_message.chat.id,
-              message_id=source_message.id,
-          )
-        elif broadcast_text:
-          await acc.send_message(chat_id=chat_id, text=broadcast_text)
-        else:
-          return False
-        return True
-      except FloodWait as fw:
-        await asyncio.sleep(fw.value + 1)
-      except Exception as e:
-        print(f"[-] Failed sending to chat {chat_id}: {e}")
-        return False
-    return False
-
-  async def broadcast_for_account(
-      acc: Client,
-      target_mode: str,
-      source_message: Message | None = None,
-      plain_text: str | None = None,
-  ):
-    target_chat_ids = []
-    group_types = {ChatType.GROUP, ChatType.SUPERGROUP}
-    allowed_types = (
-        (group_types | {ChatType.PRIVATE}) if target_mode == "all" else group_types
-    )
-
-    try:
-      async for dialog in acc.get_dialogs():
-        if dialog.chat.type in allowed_types:
-          target_chat_ids.append(dialog.chat.id)
-    except Exception as e:
-      print(f"[-] Error fetching dialogs for an account: {e}")
-      return 0, 0, 0
-
-    if not target_chat_ids:
-      return 0, 0, 0
-
-    success = 0
-    for idx, chat_id in enumerate(target_chat_ids, 1):
-      ok = await send_to_target(
-          acc, chat_id, source_message=source_message, plain_text=plain_text
-      )
-      if ok:
-        success += 1
-
-      if idx < len(target_chat_ids):
-        await asyncio.sleep(random.uniform(1.5, 3.0))
-        if idx % 10 == 0:
-          await asyncio.sleep(4.5)
-
-    fail = len(target_chat_ids) - success
-    return len(target_chat_ids), success, fail
-
-  async def run_broadcast(
-      reply_target: Message,
-      user_id: int,
-      source_message: Message,
-      target_mode: str = "groups",
-  ):
-    if source_message.text and source_message.text.startswith("/"):
-      return
-    my_clients = get_clients_for_user(user_id)
-    if not my_clients:
-      await reply_target.reply(
-          "⚠️ **Aapka koi active account nahi hai!** Pehle `/addaccount` use"
-          " karein."
-      )
-      return
-
-    mode_label = (
-        "ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ" if target_mode == "all" else "ᴀʟʟ ɢʀᴏᴜᴘs"
-    )
-    status_msg = await reply_target.reply(
-        f"⚡ **ʏᴏᴜʀ ʙʀᴏᴀᴅᴄᴀsᴛ ({mode_label}) sᴛᴀʀᴛᴇᴅ...**"
-    )
-    tasks = [
-        broadcast_for_account(acc, target_mode, source_message=source_message)
-        for acc in my_clients
-    ]
-    results = await asyncio.gather(*tasks)
-
-    total_targets = sum(r[0] for r in results)
-    total_success = sum(r[1] for r in results)
-    total_fail = sum(r[2] for r in results)
-
-    await status_msg.edit(
-        f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({mode_label}) ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n\n"
-        f"• **ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs:** `{len(my_clients)}`\n"
-        f"• **ᴛᴏᴛᴀʟ ᴛᴀʀɢᴇᴛs:** `{total_targets}`\n"
-        f"• **sᴜᴄᴄᴇss:** `{total_success}`\n"
-        f"• **ꜰᴀɪʟᴇᴅ:** `{total_fail}`"
-    )
-
-  async def run_broadcast_text(
-      reply_target: Message,
-      user_id: int,
-      text_payload: str,
-      target_mode: str = "groups",
-  ):
-    my_clients = get_clients_for_user(user_id)
-    if not my_clients:
-      await reply_target.reply(
-          "⚠️ **Aapka koi active account nahi hai!** Pehle `/addaccount` use"
-          " karein."
-      )
-      return
-
-    mode_label = (
-        "ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ" if target_mode == "all" else "ᴀʟʟ ɢʀᴏᴜᴘs"
-    )
-    status_msg = await reply_target.reply(
-        f"⚡ **ʏᴏᴜʀ ʙʀᴏᴀᴅᴄᴀsᴛ ({mode_label}) sᴛᴀʀᴛᴇᴅ...**"
-    )
-    tasks = [
-        broadcast_for_account(acc, target_mode, plain_text=text_payload)
-        for acc in my_clients
-    ]
-    results = await asyncio.gather(*tasks)
-
-    total_targets = sum(r[0] for r in results)
-    total_success = sum(r[1] for r in results)
-    total_fail = sum(r[2] for r in results)
-
-    await status_msg.edit(
-        f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({mode_label}) ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n\n"
-        f"• **ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs:** `{len(my_clients)}`\n"
-        f"• **ᴛᴏᴛᴀʟ ᴛᴀʀɢᴇᴛs:** `{total_targets}`\n"
-        f"• **sᴜᴄᴄᴇss:** `{total_success}`\n"
-        f"• **ꜰᴀɪʟᴇᴅ:** `{total_fail}`"
-    )
-
-  try:
-    print("[*] Starting Saved Userbot Sessions...")
-    await start_clients()
-    print(f"[*] Total loaded broadcast accounts: {len(get_all_clients_flat())}")
-
-    print("[*] Starting Pyrogram Bot Polling...")
-    await app.start()
-    print("[*] Bot is fully running and listening for commands!")
-    await asyncio.Event().wait()
-  finally:
-    print("[*] Shutting down clients...")
-    await stop_all_clients()
-    try:
-      await app.stop()
-    except Exception:
-      pass
-
-
-if __name__ == "__main__":
-  try:
-    asyncio.run(main())
-  except KeyboardInterrupt:
-    print("[!] Bot stopped manually.")
+          await message
