@@ -2,24 +2,83 @@ import asyncio
 import os
 import random
 import tempfile
+import time
 
 from pyrogram import Client
 from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait
 from pyrogram.types import Message
 
+import config
 from utils.storage import get_clients_for_user
 
+MAX_CONCURRENCY_PER_ACCOUNT = int(os.getenv("BROADCAST_CONCURRENCY", "4"))
+MIN_DELAY = float(os.getenv("BROADCAST_MIN_DELAY", "0.4"))
+MAX_DELAY = float(os.getenv("BROADCAST_MAX_DELAY", "1.1"))
 
-async def _send_copied_via_userbot(bot_client: Client, acc: Client, chat_id: int, target_msg: Message):
-    """Sends a bot message through a userbot account reliably across groups/private chats."""
+
+def _get_mongo_collections():
+    db = getattr(config, "MONGO_DB", None)
+    if db is None:
+        return None, None
+    return db["broadcast_logs"], db["broadcast_targets"]
+
+
+def _save_mongo_targets(user_id: int, session_name: str, target_mode: str, chat_ids: list[int]):
+    _, targets_col = _get_mongo_collections()
+    if targets_col is None:
+        return
     try:
-        await acc.get_chat(chat_id)
+        targets_col.update_one(
+            {
+                "user_id": int(user_id),
+                "session_name": session_name,
+                "target_mode": target_mode,
+            },
+            {
+                "$set": {
+                    "user_id": int(user_id),
+                    "session_name": session_name,
+                    "target_mode": target_mode,
+                    "chat_ids": chat_ids,
+                    "updated_at": int(time.time()),
+                }
+            },
+            upsert=True,
+        )
     except Exception:
         pass
 
-    text_content = target_msg.text or target_msg.caption
-    has_media_attr = bool(
+
+def _save_mongo_broadcast_log(
+    user_id: int,
+    target_mode: str,
+    sent: int,
+    failed: int,
+    duration_sec: float,
+    last_error: str | None = None,
+):
+    logs_col, _ = _get_mongo_collections()
+    if logs_col is None:
+        return
+    try:
+        logs_col.insert_one(
+            {
+                "user_id": int(user_id),
+                "target_mode": target_mode,
+                "sent": int(sent),
+                "failed": int(failed),
+                "duration_sec": round(duration_sec, 2),
+                "last_error": last_error,
+                "timestamp": int(time.time()),
+            }
+        )
+    except Exception:
+        pass
+
+
+def _has_media(target_msg: Message) -> bool:
+    return bool(
         target_msg.photo
         or target_msg.video
         or target_msg.animation
@@ -29,54 +88,79 @@ async def _send_copied_via_userbot(bot_client: Client, acc: Client, chat_id: int
         or target_msg.sticker
     )
 
-    # Pure text or link-preview message
-    if target_msg.text and not has_media_attr:
-        return await acc.send_message(
-            chat_id,
-            target_msg.text,
-            entities=target_msg.entities,
-        )
 
-    # Downloadable media message
-    if has_media_attr:
-        tmp_path = None
+async def _send_payload_to_chat(
+    acc: Client,
+    chat_id: int,
+    target_msg: Message,
+    media_path: str | None,
+):
+    text_content = target_msg.text or target_msg.caption
+    caption = target_msg.caption
+    entities = target_msg.entities
+    caption_entities = target_msg.caption_entities
+
+    if media_path and os.path.exists(media_path):
         try:
-            tmp_path = await bot_client.download_media(
-                target_msg,
-                file_name=os.path.join(tempfile.gettempdir(), ""),
-            )
-            caption = target_msg.caption
-            entities = target_msg.caption_entities
-
-            if target_msg.photo and tmp_path:
-                return await acc.send_photo(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.video and tmp_path:
-                return await acc.send_video(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.animation and tmp_path:
-                return await acc.send_animation(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.document and tmp_path:
-                return await acc.send_document(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.audio and tmp_path:
-                return await acc.send_audio(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.voice and tmp_path:
-                return await acc.send_voice(chat_id, tmp_path, caption=caption, caption_entities=entities)
-            if target_msg.sticker and tmp_path:
-                return await acc.send_sticker(chat_id, tmp_path)
+            if target_msg.photo:
+                return await acc.send_photo(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.video:
+                return await acc.send_video(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.animation:
+                return await acc.send_animation(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.document:
+                return await acc.send_document(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.audio:
+                return await acc.send_audio(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.voice:
+                return await acc.send_voice(
+                    chat_id, media_path, caption=caption, caption_entities=caption_entities
+                )
+            if target_msg.sticker:
+                return await acc.send_sticker(chat_id, media_path)
         except Exception:
             if text_content:
                 return await acc.send_message(chat_id, text_content)
             raise
-        finally:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
 
     if text_content:
-        return await acc.send_message(chat_id, text_content)
+        return await acc.send_message(chat_id, text_content, entities=entities)
 
     raise ValueError("Unsupported message type for broadcast")
+
+
+async def _collect_targets_for_account(
+    acc: Client, user_id: int, target_mode: str, allowed_types: set[ChatType]
+) -> list[int]:
+    targets: list[int] = []
+    seen: set[int] = set()
+    try:
+        async for dialog in acc.get_dialogs():
+            chat = dialog.chat
+            if chat.type in allowed_types:
+                if target_mode in {"pm", "all"} and chat.type == ChatType.PRIVATE:
+                    if getattr(chat, "is_self", False):
+                        continue
+                cid = int(chat.id)
+                if cid not in seen:
+                    seen.add(cid)
+                    targets.append(cid)
+    except Exception as e:
+        raise RuntimeError(f"Dialogs error: {e}") from e
+
+    sname = getattr(acc, "name", str(id(acc)))
+    _save_mongo_targets(user_id, sname, target_mode, targets)
+    return targets
 
 
 async def run_broadcast(
@@ -91,9 +175,8 @@ async def run_broadcast(
         await message.reply("⚠️ **Aapka koi active account nahi hai!**")
         return
 
+    start_ts = time.monotonic()
     status = await message.reply(f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) sᴛᴀʀᴛᴇᴅ...**")
-    sent, failed = 0, 0
-    last_error = None
 
     if target_mode == "groups":
         allowed_types = {ChatType.GROUP, ChatType.SUPERGROUP}
@@ -102,39 +185,74 @@ async def run_broadcast(
     else:
         allowed_types = {ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}
 
-    for acc in my_clients:
-        targets = []
+    shared_media_path: str | None = None
+    if _has_media(target_msg):
         try:
-            async for dialog in acc.get_dialogs():
-                if dialog.chat.type in allowed_types:
-                    if target_mode in {"pm", "all"} and dialog.chat.type == ChatType.PRIVATE:
-                        if getattr(dialog.chat, "is_self", False):
-                            continue
-                    targets.append(dialog.chat.id)
-        except Exception as e:
-            last_error = f"Dialogs error: {e}"
-            continue
+            shared_media_path = await bot_client.download_media(
+                target_msg,
+                file_name=os.path.join(tempfile.gettempdir(), ""),
+            )
+        except Exception:
+            shared_media_path = None
 
-        for chat_id in targets:
+    lock = asyncio.Lock()
+    state = {"sent": 0, "failed": 0, "last_error": None}
+
+    async def _record_success():
+        async with lock:
+            state["sent"] += 1
+
+    async def _record_failure(err: str):
+        async with lock:
+            state["failed"] += 1
+            state["last_error"] = err
+
+    async def _send_one(acc: Client, chat_id: int, sem: asyncio.Semaphore):
+        async with sem:
             try:
-                await _send_copied_via_userbot(bot_client, acc, chat_id, target_msg)
-                sent += 1
-                await asyncio.sleep(random.uniform(1.5, 2.8))
+                await _send_payload_to_chat(acc, chat_id, target_msg, shared_media_path)
+                await _record_success()
+                await asyncio.sleep(random.uniform(MIN_DELAY, MAX_DELAY))
             except FloodWait as fw:
                 await asyncio.sleep(fw.value + 1)
                 try:
-                    await _send_copied_via_userbot(bot_client, acc, chat_id, target_msg)
-                    sent += 1
+                    await _send_payload_to_chat(acc, chat_id, target_msg, shared_media_path)
+                    await _record_success()
                 except Exception as e:
-                    failed += 1
-                    last_error = str(e)
+                    await _record_failure(str(e))
             except Exception as e:
-                failed += 1
-                last_error = str(e)
+                await _record_failure(str(e))
+
+    async def _run_for_account(acc: Client):
+        try:
+            targets = await _collect_targets_for_account(acc, user_id, target_mode, allowed_types)
+        except Exception as e:
+            await _record_failure(str(e))
+            return
+
+        sem = asyncio.Semaphore(MAX_CONCURRENCY_PER_ACCOUNT)
+        await asyncio.gather(*(_send_one(acc, cid, sem) for cid in targets))
+
+    try:
+        await asyncio.gather(*(_run_for_account(acc) for acc in my_clients))
+    finally:
+        if shared_media_path and os.path.exists(shared_media_path):
+            try:
+                os.remove(shared_media_path)
+            except Exception:
+                pass
+
+    elapsed = time.monotonic() - start_ts
+    sent = state["sent"]
+    failed = state["failed"]
+    last_error = state["last_error"]
+
+    _save_mongo_broadcast_log(user_id, target_mode, sent, failed, elapsed, last_error)
 
     err_line = f"\n• **ʟᴀsᴛ ᴇʀʀᴏʀ:** `{last_error}`" if last_error and sent == 0 else ""
     await status.edit(
         f"✅ **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) ᴅᴏɴᴇ!**\n"
         f"• **sᴇɴᴛ:** `{sent}`\n"
-        f"• **ꜰᴀɪʟᴇᴅ:** `{failed}`{err_line}"
+        f"• **ꜰᴀɪʟᴇᴅ:** `{failed}`\n"
+        f"• **ᴛɪᴍᴇ:** `{elapsed:.1f}s`{err_line}"
     )
