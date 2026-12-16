@@ -1,11 +1,55 @@
 import asyncio
 import random
+import time
 
 from pyrogram import Client
 from pyrogram.enums import ChatType
 
 import config
-from utils.storage import get_clients_for_user, restore_persisted_vcs_for_user, sync_persisted_vcs
+from utils.storage import (
+    get_clients_for_user,
+    restore_persisted_vcs_for_user,
+    sync_persisted_vcs,
+)
+
+
+def _get_vc_collection():
+    db = getattr(config, "MONGO_DB", None)
+    if db is None:
+        return None
+    return db["vc_states"]
+
+
+def _save_vc_state_mongo(user_id: int, entries: list[list]):
+    col = _get_vc_collection()
+    if col is None:
+        return
+    try:
+        col.update_one(
+            {"user_id": int(user_id)},
+            {
+                "$set": {
+                    "user_id": int(user_id),
+                    "active_vcs": entries,
+                    "updated_at": int(time.time()),
+                }
+            },
+            upsert=True,
+        )
+    except Exception:
+        pass
+
+
+def _sync_vc_everywhere(user_id: int):
+    sync_persisted_vcs(user_id)
+    client_map = config.user_clients.get(user_id, {})
+    id_to_name = {id(acc): sname for sname, acc in client_map.items()}
+    entries = []
+    for cid, chat_id in config.active_vcs.get(user_id, set()):
+        sname = id_to_name.get(cid)
+        if sname:
+            entries.append([sname, int(chat_id)])
+    _save_vc_state_mongo(user_id, entries)
 
 
 async def start_call_client(user_id: int, session_name: str, client: Client):
@@ -56,15 +100,17 @@ async def _leave_vc_tgcalls(vc, chat_id: int):
         await vc.leave_group_call(chat_id)
 
 
-async def _join_single_vc_muted(user_id: int, acc: Client, chat_id: int) -> tuple[bool, str | None]:
+async def _join_single_vc_muted(
+    user_id: int, acc: Client, chat_id: int
+) -> tuple[bool, str | None]:
     cid = id(acc)
     vc = await get_or_init_call_client(user_id, acc)
     if vc is None:
         return False, config.PYTGCALLS_IMPORT_ERROR or "py-tgcalls not available"
     try:
-        await _join_vc_muted_tgcalls(vc, chat_id)
-        config.active_vcs.setdefault(user_id, set()).add((cid, chat_id))
-        sync_persisted_vcs(user_id)
+        await _join_vc_muted_tgcalls(vc, int(chat_id))
+        config.active_vcs.setdefault(user_id, set()).add((cid, int(chat_id)))
+        _sync_vc_everywhere(user_id)
         return True, None
     except Exception as e:
         return False, str(e)
@@ -99,17 +145,27 @@ async def _vc_join_for_account(user_id: int, acc: Client):
 async def execute_vc_join_all(message, uid: int):
     my_clients = get_clients_for_user(uid)
     if not my_clients:
-        await message.reply("⚠️ **Aapka koi active account nahi hai!** Pehle `/addaccount` se apni ID add karein.")
+        await message.reply(
+            "⚠️ **Aapka koi active account nahi hai!** Pehle `/addaccount` se apni ID add karein."
+        )
         return
 
-    status_msg = await message.reply("🎙️ **ᴀᴀᴘᴋᴇ ᴀᴄᴄᴏᴜɴᴛs ᴋᴇ ɢʀᴏᴜᴘs ᴍᴇɪɴ ᴍᴜᴛᴇ ᴠᴄ ᴊᴏɪɴ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
-    results = await asyncio.gather(*[_vc_join_for_account(uid, acc) for acc in my_clients])
+    status_msg = await message.reply(
+        "🎙️ **ᴀᴀᴘᴋᴇ ᴀᴄᴄᴏᴜɴᴛs ᴋᴇ ɢʀᴏᴜᴘs ᴍᴇɪɴ ᴍᴜᴛᴇ ᴠᴄ ᴊᴏɪɴ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**"
+    )
+    results = await asyncio.gather(
+        *[_vc_join_for_account(uid, acc) for acc in my_clients]
+    )
 
     total_groups = sum(r[0] for r in results)
     total_joined = sum(r[1] for r in results)
     total_failed = sum(r[2] for r in results)
     sample_errors = [err for r in results for err in r[3]][:2]
-    err_note = f"\n\n⚠️ **Reason:** `{' | '.join(sample_errors)}`" if sample_errors and total_joined == 0 else ""
+    err_note = (
+        f"\n\n⚠️ **Reason:** `{' | '.join(sample_errors)}`"
+        if sample_errors and total_joined == 0
+        else ""
+    )
 
     await status_msg.edit(
         "✅ **ᴠᴄ ᴊᴏɪɴ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ (ᴍᴜᴛᴇᴅ)!**\n\n"
@@ -127,7 +183,9 @@ async def execute_vc_left_all(message, uid: int):
         return
 
     restore_persisted_vcs_for_user(uid)
-    status_msg = await message.reply("🔇 **ᴀᴀᴘᴋᴇ ᴀᴄᴄᴏᴜɴᴛs ᴋɪ ᴠᴄ ʟᴇᴀᴠᴇ ʜᴏ ʀᴀʜɪ ʜᴀɪ...**")
+    status_msg = await message.reply(
+        "🔇 **ᴀᴀᴘᴋᴇ ᴀᴄᴄᴏᴜɴᴛs ᴋɪ ᴠᴄ ʟᴇᴀᴠᴇ ʜᴏ ʀᴀʜɪ ʜᴀɪ...**"
+    )
     total_left = 0
 
     for acc in my_clients:
@@ -143,5 +201,7 @@ async def execute_vc_left_all(message, uid: int):
                     pass
                 config.active_vcs.get(uid, set()).discard((cid, chat_id))
 
-    sync_persisted_vcs(uid)
-    await status_msg.edit(f"✅ **ᴠᴄ ʟᴇꜰᴛ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n• **ᴠᴄ ʟᴇꜰᴛ:** `{total_left}`")
+    _sync_vc_everywhere(uid)
+    await status_msg.edit(
+        f"✅ **ᴠᴄ ʟᴇꜰᴛ ᴀʟʟ ᴄᴏᴍᴘʟᴇᴛᴇᴅ!**\n• **ᴠᴄ ʟᴇꜰᴛ:** `{total_left}`"
+    )
