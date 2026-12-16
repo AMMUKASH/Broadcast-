@@ -131,13 +131,24 @@ def get_all_clients_flat() -> list[Client]:
   return all_c
 
 
-def register_user_session(user_id: int, session_name: str):
+def register_user_session(
+    user_id: int, session_name: str, client: Client | None = None
+):
   uid_str = str(user_id)
   sessions_map = access_data.setdefault("user_sessions", {})
   user_list = sessions_map.setdefault(uid_str, [])
   if session_name not in user_list:
     user_list.append(session_name)
-    save_access_data(access_data)
+
+  if client is not None:
+    user_clients.setdefault(user_id, {})[session_name] = client
+
+  save_access_data(access_data)
+  session_file = os.path.join(SESSION_DIR, f"{session_name}.session")
+  print(
+      f"[+] Auto-registered session '{session_name}' ({session_file}) for user"
+      f" {user_id}"
+  )
 
 
 def unregister_all_user_sessions(user_id: int):
@@ -203,21 +214,31 @@ async def send_or_edit(
 
 
 async def _start_call_client(user_id: int, session_name: str, client: Client):
+  global PYTGCALLS_IMPORT_ERROR
   if PyTgCalls is None:
-    print(f"[-] py-tgcalls import error: {PYTGCALLS_IMPORT_ERROR}")
+    err_msg = PYTGCALLS_IMPORT_ERROR or "py-tgcalls package is not installed"
+    print(f"[-] py-tgcalls import error: {err_msg}")
     return None
-  vc = PyTgCalls(client)
-  await vc.start()
-  user_calls.setdefault(user_id, {})[session_name] = vc
-  return vc
+  try:
+    vc = PyTgCalls(client)
+    await vc.start()
+    user_calls.setdefault(user_id, {})[session_name] = vc
+    return vc
+  except Exception as e:
+    PYTGCALLS_IMPORT_ERROR = str(e)
+    print(f"[-] PyTgCalls vc.start() failed for {session_name}: {e}")
+    return None
 
 
-def _get_call_client(user_id: int, acc: Client):
+async def _get_or_init_call_client(user_id: int, acc: Client):
   cmap = user_clients.get(user_id, {})
-  call_map = user_calls.get(user_id, {})
+  call_map = user_calls.setdefault(user_id, {})
   for sname, client in cmap.items():
     if id(client) == id(acc):
-      return call_map.get(sname)
+      vc = call_map.get(sname)
+      if vc is not None:
+        return vc
+      return await _start_call_client(user_id, sname, client)
   return None
 
 
@@ -237,13 +258,29 @@ async def _leave_vc_tgcalls(vc, chat_id: int) -> None:
   await vc.leave_group_call(chat_id)
 
 
+async def _finalize_logged_in_session(
+    message: Message, user_id: int, session_name: str, client: Client
+):
+  register_user_session(user_id, session_name, client=client)
+  try:
+    await _start_call_client(user_id, session_name, client)
+  except Exception as vc_err:
+    print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
+  login_states.pop(user_id, None)
+  await message.reply(
+      "✅ **ᴀᴄᴄᴏᴜɴᴛ sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴀᴅᴅᴇᴅ & sᴇssɪᴏɴ sᴀᴠᴇᴅ!**\n"
+      f"• **sᴇssɪᴏɴ:** `{session_name}`\n"
+      f"• **ʏᴏᴜʀ ᴀᴄᴛɪᴠᴇ ᴀᴄᴄᴏᴜɴᴛs:** `{len(get_clients_for_user(user_id))}`"
+  )
+
+
 async def _start_single_client(
     user_id: int, session_name: str, session_path: str
 ):
   client = Client(session_path, api_id=API_ID, api_hash=API_HASH)
   try:
     await client.start()
-    user_clients.setdefault(user_id, {})[session_name] = client
+    register_user_session(user_id, session_name, client=client)
     try:
       await _start_call_client(user_id, session_name, client)
     except Exception as vc_err:
@@ -687,10 +724,10 @@ async def main():
       user_id: int, acc: Client, chat_id: int
   ) -> tuple[bool, str | None]:
     cid = id(acc)
-    vc = _get_call_client(user_id, acc)
+    vc = await _get_or_init_call_client(user_id, acc)
     if vc is None:
-      err = PYTGCALLS_IMPORT_ERROR or "PyTgCalls not initialized"
-      return False, f"PyTgCalls not initialized ({err})"
+      err = PYTGCALLS_IMPORT_ERROR or "py-tgcalls not installed or failed to start"
+      return False, err
     try:
       await _join_vc_muted_tgcalls(vc, chat_id)
       active_vcs.setdefault(user_id, set()).add((cid, chat_id))
@@ -736,7 +773,7 @@ async def main():
   async def _leave_single_vc(user_id: int, acc: Client, chat_id: int) -> bool:
     cid = id(acc)
     user_vc_set = active_vcs.setdefault(user_id, set())
-    vc = _get_call_client(user_id, acc)
+    vc = await _get_or_init_call_client(user_id, acc)
     try:
       if vc is not None:
         await _leave_vc_tgcalls(vc, chat_id)
@@ -952,16 +989,11 @@ async def main():
 
         try:
           await temp_client.sign_in(phone_number, phone_code_hash, otp_code)
-          user_clients.setdefault(user_id, {})[session_name] = temp_client
-          try:
-            await _start_call_client(user_id, session_name, temp_client)
-          except Exception as vc_err:
-            print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
-          register_user_session(user_id, session_name)
-          login_states.pop(user_id, None)
-          await message.reply(
-              "✅ **ᴀᴄᴄᴏᴜɴᴛ sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ!**\n"
-              f"Your active accounts: `{len(get_clients_for_user(user_id))}`"
+          await _finalize_logged_in_session(
+              message=message,
+              user_id=user_id,
+              session_name=session_name,
+              client=temp_client,
           )
         except SessionPasswordNeeded:
           state["step"] = "waiting_2fa"
@@ -985,16 +1017,11 @@ async def main():
 
         try:
           await temp_client.check_password(password)
-          user_clients.setdefault(user_id, {})[session_name] = temp_client
-          try:
-            await _start_call_client(user_id, session_name, temp_client)
-          except Exception as vc_err:
-            print(f"[-] PyTgCalls start failed for {session_name}: {vc_err}")
-          register_user_session(user_id, session_name)
-          login_states.pop(user_id, None)
-          await message.reply(
-              "✅ **ᴀᴄᴄᴏᴜɴᴛ sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ!**\n"
-              f"Your active accounts: `{len(get_clients_for_user(user_id))}`"
+          await _finalize_logged_in_session(
+              message=message,
+              user_id=user_id,
+              session_name=session_name,
+              client=temp_client,
           )
         except Exception as e:
           await message.reply(f"❌ **2FA Error:** `{e}`")
