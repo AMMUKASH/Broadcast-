@@ -52,19 +52,32 @@ def main_panel_caption(user_id: int) -> str:
 
 
 def main_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    # Styled in the layout of the second reference image:
+    # Row 1: 2 blue buttons
+    # Row 2: 2 blue + 1 red button
+    # Row 3: 3 blue buttons
+    # Row 4 & 5: Full-width action & close buttons
     rows = [
-        [styled_btn("➕ ᴀᴅᴅ ᴀᴄᴄᴏᴜɴᴛ", "add_account", BTN_BLUE)],
-        [styled_btn("📱 ᴍʏ ᴀᴄᴄᴏᴜɴᴛs", "accounts_list", BTN_BLUE)],
         [
-            styled_btn("🎙️ ᴊᴏɪɴ ᴠᴄ", "vc_join_cb", BTN_GREEN),
-            styled_btn("🔇 ʟᴇᴀᴠᴇ ᴠᴄ", "vc_left_cb", BTN_RED),
+            styled_btn("➕ ᴀᴅᴅ ᴀᴄᴄ", "add_account", BTN_BLUE),
+            styled_btn("📱 ᴀᴄᴄᴏᴜɴᴛs", "accounts_list", BTN_BLUE),
+        ],
+        [
+            styled_btn("🎙️ ᴊᴏɪɴ ᴠᴄ", "vc_join_cb", BTN_BLUE),
+            styled_btn("🔇 ʟᴇᴀᴠᴇ ᴠᴄ", "vc_left_cb", BTN_BLUE),
+            styled_btn("🗑️ ʀᴇᴍᴏᴠᴇ", "remove_all_cb", BTN_RED),
         ],
         [
             styled_btn("📊 sᴛᴀᴛs", "stats", BTN_BLUE),
             styled_btn("📚 ɢᴜɪᴅᴇ", "guide", BTN_BLUE),
+            styled_btn("🛠️ ᴍᴇɴᴜ", "menu_cb", BTN_BLUE),
         ],
-        [styled_btn("🗑️ ʀᴇᴍᴏᴠᴇ ᴀʟʟ ᴀᴄᴄs", "remove_all_cb", BTN_RED)],
-        [styled_btn("✖ ᴄʟᴏsᴇ", "close_panel", BTN_RED)],
+        [
+            styled_btn("⚡ ᴄᴏɴᴛʀᴏʟs ?", "menu_cb", BTN_BLUE),
+        ],
+        [
+            styled_btn("✖ ᴄʟᴏsᴇ", "close_panel", BTN_RED),
+        ],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -124,8 +137,6 @@ def register_handlers(app: Client):
         except Exception:
             await message.reply(caption, reply_markup=keyboard)
 
-    # ================= OWNER SUDO COMMANDS =================
-
     @app.on_message(filters.user(config.OWNER_ID) & filters.command("addsudo"))
     async def add_sudo_cmd(client: Client, message: Message):
         target_id = None
@@ -143,9 +154,7 @@ def register_handlers(app: Client):
                     pass
 
         if not target_id:
-            await message.reply(
-                "⚠️ **Usage:** `/addsudo <user_id ya @username>` ya kisi user ke message ko reply karein."
-            )
+            await message.reply("⚠️ **Usage:** `/addsudo <user_id ya @username>` ya kisi user ke message ko reply karein.")
             return
 
         if target_id == config.OWNER_ID:
@@ -159,10 +168,7 @@ def register_handlers(app: Client):
 
         sudos.append(target_id)
         save_access_data(access_data)
-        await message.reply(
-            f"✅ **Sudo Added!**\n\n• **User ID:** `{target_id}`\n"
-            "Ab ye user apne khud ke accounts add karke broadcast & VC use kar sakta hai."
-        )
+        await message.reply(f"✅ **Sudo Added!**\n\n• **User ID:** `{target_id}`")
 
     @app.on_message(filters.user(config.OWNER_ID) & filters.command("rmsudo"))
     async def rm_sudo_cmd(client: Client, message: Message):
@@ -185,7 +191,6 @@ def register_handlers(app: Client):
 
         sudos.remove(target_id)
         save_access_data(access_data)
-
         old_sessions = list(config.user_clients.get(target_id, {}).keys())
         await stop_user_clients(target_id, clear_vc_state=True)
         unregister_all_user_sessions(target_id)
@@ -197,10 +202,7 @@ def register_handlers(app: Client):
                         os.remove(p)
                     except Exception:
                         pass
-
-        await message.reply(
-            f"🗑️ **Sudo Removed:** `{target_id}`\nUske sabhi sessions bhi logout kar diye gaye hain."
-        )
+        await message.reply(f"🗑️ **Sudo Removed:** `{target_id}`")
 
     @app.on_message(filters.user(config.OWNER_ID) & filters.command("sudolist"))
     async def sudo_list_cmd(client: Client, message: Message):
@@ -208,11 +210,9 @@ def register_handlers(app: Client):
         if not sudos:
             await message.reply("📋 **Sudo List khali hai.**\nUse `/addsudo <user_id>`")
             return
-
         lines = [f"👑 **ᴏᴡɴᴇʀ:** `{config.OWNER_ID}`\n\n🛡️ **sᴜᴅᴏ ᴜsᴇʀs ({len(sudos)}):**"]
         for idx, uid in enumerate(sudos, 1):
-            acc_count = len(get_clients_for_user(uid))
-            lines.append(f"{idx}. `{uid}` — 📱 Accounts: `{acc_count}`")
+            lines.append(f"{idx}. `{uid}` — 📱 Accounts: `{len(get_clients_for_user(uid))}`")
         await message.reply("\n".join(lines))
 
     @app.on_message(filters.user(config.OWNER_ID) & filters.command("update_all"))
@@ -221,8 +221,6 @@ def register_handlers(app: Client):
         await stop_all_clients()
         await app.stop()
         os.execv(sys.executable, [sys.executable, *sys.argv])
-
-    # ================= CALLBACK HANDLER =================
 
     @app.on_callback_query(auth_filter)
     async def callback_handler(client: Client, callback: CallbackQuery):
@@ -274,12 +272,26 @@ def register_handlers(app: Client):
         elif data == "guide":
             guide_text = (
                 "📚 **ᴄᴏᴍᴘʟᴇᴛᴇ ᴜsᴇʀ ɢᴜɪᴅᴇ**\n\n"
-                "1️⃣ **ᴀᴅᴅɪɴɢ ᴀᴄᴄᴏᴜɴᴛs:** Click `➕ ᴀᴅᴅ ᴀᴄᴄᴏᴜɴᴛ`, send phone number, OTP (`1 2 3 4 5`), and 2FA.\n"
+                "1️⃣ **ᴀᴅᴅɪɴɢ ᴀᴄᴄᴏᴜɴᴛs:** Click `➕ ᴀᴅᴅ ᴀᴄᴄ`, send phone number, OTP (`1 2 3 4 5`), and 2FA.\n"
                 "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein.\n"
                 "3️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
                 "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleftall` ya buttons use karein."
             )
             await send_or_edit(callback.message, guide_text, reply_markup=back_kb, is_callback=True)
+            await callback.answer()
+        elif data == "menu_cb":
+            menu_text = (
+                "🛠️ **ᴀᴅᴠᴀɴᴄᴇᴅ ᴄᴏɴᴛʀᴏʟ ᴍᴇɴᴜ**\n\n"
+                "• `/start` - ᴏᴘᴇɴ ᴍᴀɪɴ ᴘᴀɴᴇʟ\n"
+                "• `/addaccount` - ᴀᴅᴅ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ\n"
+                "• `/accounts` - ᴠɪᴇᴡ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs\n"
+                "• `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs\n"
+                "• `/broadcastall` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ\n"
+                "• `/vcjoinall` - ᴊᴏɪɴ & ᴍᴜᴛᴇ ᴠᴄ ɪɴ ɢʀᴏᴜᴘs\n"
+                "• `/vcleftall` - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ɢʀᴏᴜᴘs\n"
+                "• `/remove_all` - ʟᴏɢᴏᴜᴛ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs"
+            )
+            await send_or_edit(callback.message, menu_text, reply_markup=back_kb, is_callback=True)
             await callback.answer()
         elif data == "back_home":
             await send_or_edit(
@@ -289,8 +301,6 @@ def register_handlers(app: Client):
                 is_callback=True,
             )
             await callback.answer()
-
-    # ================= USER COMMANDS =================
 
     @app.on_message(auth_filter & filters.command("accounts"))
     async def accounts_cmd(client: Client, message: Message):
@@ -321,12 +331,10 @@ def register_handlers(app: Client):
             await message.reply("⚠️ **Aapka koi active account nahi hai!**")
             return
         if message.reply_to_message:
-            await run_broadcast(message, uid, message.reply_to_message, target_mode=mode)
+            await run_broadcast(client, message, uid, message.reply_to_message, target_mode=mode)
         else:
             config.pending_broadcasts[uid] = mode
             await message.reply(f"📢 **ʙʀᴏᴀᴅᴄᴀsᴛ ({mode.upper()})** — Ab apna message bhejein.")
-
-    # ================= LOGIN & PENDING BROADCAST HANDLER =================
 
     @app.on_message(
         auth_filter
@@ -341,7 +349,7 @@ def register_handlers(app: Client):
 
         if user_id in config.pending_broadcasts:
             mode = config.pending_broadcasts.pop(user_id)
-            await run_broadcast(message, user_id, message, target_mode=mode)
+            await run_broadcast(client, message, user_id, message, target_mode=mode)
             return
 
         if user_id in config.login_states:
