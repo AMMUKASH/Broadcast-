@@ -15,7 +15,7 @@ from modules.accounts import (
 )
 from modules.broadcast import run_broadcast
 from modules.vc import execute_vc_join_all, execute_vc_left_all
-from utils.buttons import BTN_BLUE, BTN_GREEN, BTN_RED, styled_btn
+from utils.buttons import BTN_BLUE, BTN_RED, styled_btn
 from utils.storage import (
     access_data,
     get_all_clients_flat,
@@ -52,11 +52,6 @@ def main_panel_caption(user_id: int) -> str:
 
 
 def main_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    # Styled in the layout of the second reference image:
-    # Row 1: 2 blue buttons
-    # Row 2: 2 blue + 1 red button
-    # Row 3: 3 blue buttons
-    # Row 4 & 5: Full-width action & close buttons
     rows = [
         [
             styled_btn("➕ ᴀᴅᴅ ᴀᴄᴄ", "add_account", BTN_BLUE),
@@ -273,9 +268,10 @@ def register_handlers(app: Client):
             guide_text = (
                 "📚 **ᴄᴏᴍᴘʟᴇᴛᴇ ᴜsᴇʀ ɢᴜɪᴅᴇ**\n\n"
                 "1️⃣ **ᴀᴅᴅɪɴɢ ᴀᴄᴄᴏᴜɴᴛs:** Click `➕ ᴀᴅᴅ ᴀᴄᴄ`, send phone number, OTP (`1 2 3 4 5`), and 2FA.\n"
-                "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein.\n"
-                "3️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
-                "4️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleftall` ya buttons use karein."
+                "2️⃣ **ɢʀᴏᴜᴘ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcast` ke baad message bhejein (sirf groups).\n"
+                "3️⃣ **ᴘᴍ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastpm` ke baad message bhejein (sirf private chats).\n"
+                "4️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
+                "5️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleftall` ya buttons use karein."
             )
             await send_or_edit(callback.message, guide_text, reply_markup=back_kb, is_callback=True)
             await callback.answer()
@@ -286,6 +282,7 @@ def register_handlers(app: Client):
                 "• `/addaccount` - ᴀᴅᴅ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ\n"
                 "• `/accounts` - ᴠɪᴇᴡ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs\n"
                 "• `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs\n"
+                "• `/broadcastpm` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ᴘʀɪᴠᴀᴛᴇ ᴄʜᴀᴛs (ᴘᴍ)\n"
                 "• `/broadcastall` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ\n"
                 "• `/vcjoinall` - ᴊᴏɪɴ & ᴍᴜᴛᴇ ᴠᴄ ɪɴ ɢʀᴏᴜᴘs\n"
                 "• `/vcleftall` - ʟᴇᴀᴠᴇ ᴠᴄ ɪɴ ɢʀᴏᴜᴘs\n"
@@ -323,10 +320,17 @@ def register_handlers(app: Client):
     async def remove_all_cmd(client: Client, message: Message):
         await execute_remove_all(message, message.from_user.id)
 
-    @app.on_message(auth_filter & filters.command(["broadcast", "broadcastall"]))
+    @app.on_message(auth_filter & filters.command(["broadcast", "broadcastpm", "broadcastall"]))
     async def broadcast_cmd(client: Client, message: Message):
         uid = message.from_user.id
-        mode = "all" if "all" in message.command[0].lower() else "groups"
+        cmd_name = message.command[0].lower()
+        if cmd_name == "broadcastall":
+            mode = "all"
+        elif cmd_name == "broadcastpm":
+            mode = "pm"
+        else:
+            mode = "groups"
+
         if not get_clients_for_user(uid):
             await message.reply("⚠️ **Aapka koi active account nahi hai!**")
             return
@@ -339,7 +343,7 @@ def register_handlers(app: Client):
     @app.on_message(
         auth_filter
         & ~filters.command([
-            "start", "addaccount", "accounts", "broadcast", "broadcastall",
+            "start", "addaccount", "accounts", "broadcast", "broadcastpm", "broadcastall",
             "vcjoinall", "vcleftall", "remove_all", "update_all",
             "addsudo", "rmsudo", "sudolist",
         ])
