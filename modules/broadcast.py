@@ -7,8 +7,10 @@ import time
 from pyrogram import Client
 from pyrogram.enums import ChatType
 from pyrogram.errors import (
+    ChatWriteForbidden,
     FloodWait,
     InputUserDeactivated,
+    PeerFlood,
     PeerIdInvalid,
     UserIsBlocked,
 )
@@ -17,14 +19,17 @@ from pyrogram.types import Message
 import config
 from utils.storage import get_clients_for_user
 
-MAX_CONCURRENCY_PER_ACCOUNT = int(os.getenv("BROADCAST_CONCURRENCY", "4"))
-MAX_PM_CONCURRENCY_PER_ACCOUNT = int(os.getenv("BROADCAST_PM_CONCURRENCY", "2"))
+# Safe pacing taaki Telegram account restrict/limit na kare
+MAX_CONCURRENCY_PER_ACCOUNT = int(os.getenv("BROADCAST_CONCURRENCY", "2"))
+MAX_PM_CONCURRENCY_PER_ACCOUNT = int(os.getenv("BROADCAST_PM_CONCURRENCY", "1"))
 
-MIN_DELAY = float(os.getenv("BROADCAST_MIN_DELAY", "0.4"))
-MAX_DELAY = float(os.getenv("BROADCAST_MAX_DELAY", "1.1"))
+MIN_DELAY = float(os.getenv("BROADCAST_MIN_DELAY", "0.6"))
+MAX_DELAY = float(os.getenv("BROADCAST_MAX_DELAY", "1.4"))
 
-PM_MIN_DELAY = float(os.getenv("BROADCAST_PM_MIN_DELAY", "0.8"))
-PM_MAX_DELAY = float(os.getenv("BROADCAST_PM_MAX_DELAY", "1.8"))
+PM_MIN_DELAY = float(os.getenv("BROADCAST_PM_MIN_DELAY", "1.2"))
+PM_MAX_DELAY = float(os.getenv("BROADCAST_PM_MAX_DELAY", "2.5"))
+
+MAX_FLOOD_WAIT_RETRIES = 3
 
 
 def _get_mongo_collections():
@@ -67,6 +72,7 @@ def _save_mongo_broadcast_log(
     target_mode: str,
     sent: int,
     failed: int,
+    skipped: int,
     duration_sec: float,
     last_error: str | None = None,
     fail_reasons: dict[str, int] | None = None,
@@ -81,6 +87,7 @@ def _save_mongo_broadcast_log(
                 "target_mode": target_mode,
                 "sent": int(sent),
                 "failed": int(failed),
+                "skipped": int(skipped),
                 "duration_sec": round(duration_sec, 2),
                 "last_error": last_error,
                 "fail_reasons": fail_reasons or {},
@@ -209,6 +216,10 @@ def _classify_error(exc: Exception) -> str:
         return "deleted_user"
     if isinstance(exc, PeerIdInvalid):
         return "invalid_peer"
+    if isinstance(exc, ChatWriteForbidden):
+        return "no_write_perm"
+    if isinstance(exc, PeerFlood):
+        return "peer_flood_limit"
     if isinstance(exc, FloodWait):
         return "flood_wait"
     return type(exc).__name__
@@ -228,7 +239,8 @@ async def run_broadcast(
 
     start_ts = time.monotonic()
     status = await message.reply(
-        f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) sᴛᴀʀᴛᴇᴅ...**"
+        f"🚀 **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) sᴛᴀʀᴛᴇᴅ...**\n"
+        "_Safe retry mode enabled taaki bot crash na ho._"
     )
 
     if target_mode == "groups":
@@ -240,7 +252,9 @@ async def run_broadcast(
 
     is_pm_only = target_mode == "pm"
     concurrency = (
-        MAX_PM_CONCURRENCY_PER_ACCOUNT if is_pm_only else MAX_CONCURRENCY_PER_ACCOUNT
+        MAX_PM_CONCURRENCY_PER_ACCOUNT
+        if is_pm_only
+        else MAX_CONCURRENCY_PER_ACCOUNT
     )
     min_d = PM_MIN_DELAY if is_pm_only else MIN_DELAY
     max_d = PM_MAX_DELAY if is_pm_only else MAX_DELAY
@@ -259,6 +273,7 @@ async def run_broadcast(
     state = {
         "sent": 0,
         "failed": 0,
+        "skipped": 0,
         "last_error": None,
         "reasons": {},
     }
@@ -267,6 +282,11 @@ async def run_broadcast(
         async with lock:
             state["sent"] += 1
 
+    async def _record_skipped(reason: str):
+        async with lock:
+            state["skipped"] += 1
+            state["reasons"][reason] = state["reasons"].get(reason, 0) + 1
+
     async def _record_failure(exc: Exception):
         reason = _classify_error(exc)
         async with lock:
@@ -274,27 +294,51 @@ async def run_broadcast(
             state["last_error"] = f"{reason}: {exc}"
             state["reasons"][reason] = state["reasons"].get(reason, 0) + 1
 
-    async def _send_one(acc: Client, chat_id: int, sem: asyncio.Semaphore):
+    async def _send_one(
+        acc: Client,
+        chat_id: int,
+        sem: asyncio.Semaphore,
+        stop_account: asyncio.Event,
+    ):
+        if stop_account.is_set():
+            await _record_skipped("account_limit_paused")
+            return
+
         async with sem:
-            try:
-                await _send_payload_to_chat(
-                    acc, chat_id, target_msg, shared_media_path
-                )
-                await _record_success()
-                await asyncio.sleep(random.uniform(min_d, max_d))
-            except FloodWait as fw:
-                await asyncio.sleep(min(fw.value + 1, 60))
+            for attempt in range(MAX_FLOOD_WAIT_RETRIES + 1):
+                if stop_account.is_set():
+                    await _record_skipped("account_limit_paused")
+                    return
                 try:
                     await _send_payload_to_chat(
                         acc, chat_id, target_msg, shared_media_path
                     )
                     await _record_success()
+                    await asyncio.sleep(random.uniform(min_d, max_d))
+                    return
+                except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid) as e:
+                    await _record_skipped(_classify_error(e))
+                    return
+                except ChatWriteForbidden as e:
+                    await _record_skipped(_classify_error(e))
+                    return
+                except PeerFlood:
+                    # Is account par DM/spam limit aa gayi hai; is account ko pause karo
+                    stop_account.set()
+                    await _record_skipped("peer_flood_limit")
+                    return
+                except FloodWait as fw:
+                    if attempt < MAX_FLOOD_WAIT_RETRIES:
+                        await asyncio.sleep(min(fw.value + 2, 120))
+                        continue
+                    await _record_failure(fw)
+                    return
                 except Exception as e:
                     await _record_failure(e)
-            except Exception as e:
-                await _record_failure(e)
+                    return
 
     async def _run_for_account(acc: Client):
+        stop_account = asyncio.Event()
         try:
             targets = await _collect_targets_for_account(
                 acc, user_id, target_mode, allowed_types
@@ -304,10 +348,16 @@ async def run_broadcast(
             return
 
         sem = asyncio.Semaphore(concurrency)
-        await asyncio.gather(*(_send_one(acc, cid, sem) for cid in targets))
+        await asyncio.gather(
+            *(_send_one(acc, cid, sem, stop_account) for cid in targets),
+            return_exceptions=True,
+        )
 
     try:
-        await asyncio.gather(*(_run_for_account(acc) for acc in my_clients))
+        await asyncio.gather(
+            *(_run_for_account(acc) for acc in my_clients),
+            return_exceptions=True,
+        )
     finally:
         if shared_media_path and os.path.exists(shared_media_path):
             try:
@@ -318,27 +368,32 @@ async def run_broadcast(
     elapsed = time.monotonic() - start_ts
     sent = state["sent"]
     failed = state["failed"]
+    skipped = state["skipped"]
     last_error = state["last_error"]
     reasons = state["reasons"]
 
     _save_mongo_broadcast_log(
-        user_id, target_mode, sent, failed, elapsed, last_error, reasons
+        user_id, target_mode, sent, failed, skipped, elapsed, last_error, reasons
     )
 
     reasons_line = ""
     if reasons:
         top = ", ".join(
             f"{k}:{v}"
-            for k, v in sorted(reasons.items(), key=lambda item: -item[1])[:4]
+            for k, v in sorted(reasons.items(), key=lambda item: -item[1])[:5]
         )
-        reasons_line = f"\n• **ꜰᴀɪʟ ʀᴇᴀsᴏɴs:** `{top}`"
+        reasons_line = f"\n• **ᴅᴇᴛᴀɪʟs:** `{top}`"
 
     err_line = (
         f"\n• **ʟᴀsᴛ ᴇʀʀᴏʀ:** `{last_error}`" if last_error and sent == 0 else ""
     )
-    await status.edit(
-        f"✅ **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) ᴅᴏɴᴇ!**\n"
-        f"• **sᴇɴᴛ:** `{sent}`\n"
-        f"• **ꜰᴀɪʟᴇᴅ:** `{failed}`\n"
-        f"• **ᴛɪᴍᴇ:** `{elapsed:.1f}s`{reasons_line}{err_line}"
-    )
+    try:
+        await status.edit(
+            f"✅ **ʙʀᴏᴀᴅᴄᴀsᴛ ({target_mode.upper()}) ᴅᴏɴᴇ!**\n"
+            f"• **sᴇɴᴛ:** `{sent}`\n"
+            f"• **sᴋɪᴘᴘᴇᴅ (dead/blocked/limit):** `{skipped}`\n"
+            f"• **ꜰᴀɪʟᴇᴅ:** `{failed}`\n"
+            f"• **ᴛɪᴍᴇ:** `{elapsed:.1f}s`{reasons_line}{err_line}"
+        )
+    except Exception:
+        pass
