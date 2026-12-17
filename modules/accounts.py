@@ -35,6 +35,11 @@ async def finalize_logged_in_session(
     message, user_id: int, session_name: str, client: Client
 ):
     sess_str = await _extract_session_string(client)
+    if sess_str:
+        try:
+            save_session_string(user_id, session_name, sess_str)
+        except Exception:
+            pass
     register_user_session(
         user_id, session_name, client=client, session_string=sess_str
     )
@@ -64,12 +69,20 @@ async def _start_single_client(
         )
     else:
         client = Client(
-            session_path, api_id=config.API_ID, api_hash=config.API_HASH
+            name=session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            workdir=config.SESSION_DIR,
         )
 
     try:
         await client.start()
         exported = session_string or await _extract_session_string(client)
+        if exported:
+            try:
+                save_session_string(user_id, session_name, exported)
+            except Exception:
+                pass
         register_user_session(
             user_id, session_name, client=client, session_string=exported
         )
@@ -115,7 +128,9 @@ async def start_all_user_clients():
             if (uid, session_name) in started_keys:
                 continue
             saved_str = get_session_string(uid, session_name)
-            session_file = os.path.join(config.SESSION_DIR, f"{session_name}.session")
+            session_file = os.path.join(
+                config.SESSION_DIR, f"{session_name}.session"
+            )
             if saved_str or os.path.exists(session_file):
                 started_keys.add((uid, session_name))
                 tasks.append(
@@ -127,7 +142,7 @@ async def start_all_user_clients():
                     )
                 )
 
-    # 3. Local .session files ko bhi Mongo me sync aur start karo
+    # 3. Local .session files ko bhi start karo
     for filename in sorted(os.listdir(config.SESSION_DIR)):
         if filename.endswith(".session") and filename != "bot_controller.session":
             session_name = filename[:-8]
