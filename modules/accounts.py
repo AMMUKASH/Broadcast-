@@ -158,10 +158,74 @@ async def start_all_user_clients():
                 )
 
     if tasks:
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     for uid in list(config.user_clients.keys()):
         restore_persisted_vcs_for_user(uid)
+
+
+async def reload_all_user_clients(user_id: int | None = None) -> tuple[int, int]:
+    """Fast reloads/updates active accounts from saved sessions without re-login.
+    If user_id is given, reloads only that user's accounts; else reloads all users.
+    Returns (reloaded_count, total_attempted).
+    """
+    if user_id is not None:
+        old_sessions = list(config.user_clients.get(user_id, {}).keys())
+        await stop_user_clients(user_id, clear_vc_state=False)
+
+        os.makedirs(config.SESSION_DIR, exist_ok=True)
+        tasks = []
+        started_names: set[str] = set()
+
+        # 1. MongoDB saved sessions for this user
+        for doc in list_all_mongo_sessions():
+            if int(doc.get("user_id", -1)) != int(user_id):
+                continue
+            sname = doc.get("session_name")
+            sstr = doc.get("session_string")
+            if sname and sstr and sname not in started_names:
+                started_names.add(sname)
+                tasks.append(
+                    _start_single_client(
+                        user_id,
+                        sname,
+                        os.path.join(config.SESSION_DIR, sname),
+                        session_string=sstr,
+                    )
+                )
+
+        # 2. Mapped / local sessions for this user
+        mapped = list(access_data.get("user_sessions", {}).get(str(user_id), []))
+        for sname in mapped + old_sessions:
+            if sname in started_names:
+                continue
+            saved_str = get_session_string(user_id, sname)
+            sfile = os.path.join(config.SESSION_DIR, f"{sname}.session")
+            if saved_str or os.path.exists(sfile):
+                started_names.add(sname)
+                tasks.append(
+                    _start_single_client(
+                        user_id,
+                        sname,
+                        os.path.join(config.SESSION_DIR, sname),
+                        session_string=saved_str,
+                    )
+                )
+
+        if not tasks:
+            return 0, 0
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        ok_count = sum(
+            1 for r in results if r is not None and not isinstance(r, Exception)
+        )
+        restore_persisted_vcs_for_user(user_id)
+        return ok_count, len(tasks)
+
+    await stop_all_clients()
+    await start_all_user_clients()
+    active_total = len(get_all_clients_flat())
+    return active_total, active_total
 
 
 async def _stop_single_client(acc: Client):
@@ -177,7 +241,10 @@ async def stop_user_clients(user_id: int, clear_vc_state: bool = False):
     config.user_calls.pop(user_id, None)
     cmap = config.user_clients.pop(user_id, {})
     if cmap:
-        await asyncio.gather(*(_stop_single_client(acc) for acc in cmap.values()))
+        await asyncio.gather(
+            *(_stop_single_client(acc) for acc in cmap.values()),
+            return_exceptions=True,
+        )
 
 
 async def stop_all_clients():
@@ -185,7 +252,10 @@ async def stop_all_clients():
     config.user_clients.clear()
     config.user_calls.clear()
     if all_c:
-        await asyncio.gather(*(_stop_single_client(acc) for acc in all_c))
+        await asyncio.gather(
+            *(_stop_single_client(acc) for acc in all_c),
+            return_exceptions=True,
+        )
 
 
 async def execute_remove_all(message, user_id: int):
