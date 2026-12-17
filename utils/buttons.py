@@ -12,10 +12,14 @@ except ImportError:
     BTN_GREEN = None
 
 
-def styled_btn(text: str, callback_data: str, style=None) -> InlineKeyboardButton:
+def styled_btn(
+    text: str, callback_data: str, style=None
+) -> InlineKeyboardButton:
     if style is not None:
         try:
-            return InlineKeyboardButton(text, callback_data=callback_data, style=style)
+            return InlineKeyboardButton(
+                text, callback_data=callback_data, style=style
+            )
         except TypeError:
             pass
     return InlineKeyboardButton(text, callback_data=callback_data)
