@@ -10,6 +10,7 @@ import config
 from modules.accounts import (
     execute_remove_all,
     finalize_logged_in_session,
+    reload_all_user_clients,
     stop_all_clients,
     stop_user_clients,
 )
@@ -349,7 +350,9 @@ def register_handlers(app: Client):
                 "4️⃣ **ꜰᴜʟʟ ʙʀᴏᴀᴅᴄᴀsᴛ:** `/broadcastall` (groups + private).\n"
                 "5️⃣ **ᴘʀᴏᴍᴏ ᴊᴏɪɴ / ᴡᴀᴛᴄʜ:** `/promojoin` & `/promowatch`.\n"
                 "6️⃣ **ᴠᴄ ᴊᴏɪɴ / ʟᴇᴀᴠᴇ:** `/vcjoinall` & `/vcleftall` ya buttons"
-                " use karein."
+                " use karein.\n"
+                "7️⃣ **ꜰᴀsᴛ ʀᴇʟᴏᴀᴅ:** `/updateaccs` se bina re-login ke accounts"
+                " refresh karein."
             )
             await send_or_edit(
                 callback.message,
@@ -364,6 +367,7 @@ def register_handlers(app: Client):
                 "• `/start` - ᴏᴘᴇɴ ᴍᴀɪɴ ᴘᴀɴᴇʟ\n"
                 "• `/addaccount` - ᴀᴅᴅ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ\n"
                 "• `/accounts` - ᴠɪᴇᴡ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs\n"
+                "• `/updateaccs` - ꜰᴀsᴛ ʀᴇʟᴏᴀᴅ sᴀᴠᴇᴅ ᴀᴄᴄᴏᴜɴᴛs\n"
                 "• `/broadcast` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs\n"
                 "• `/broadcastpm` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ᴘʀɪᴠᴀᴛᴇ ᴄʜᴀᴛs (ᴘᴍ)\n"
                 "• `/broadcastall` - ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ɢʀᴏᴜᴘs + ᴘʀɪᴠᴀᴛᴇ\n"
@@ -397,6 +401,31 @@ def register_handlers(app: Client):
         await send_accounts_history(
             message, message.from_user.id, is_callback=False
         )
+
+    @app.on_message(auth_filter & filters.command("updateaccs"), group=0)
+    async def update_accs_cmd(client: Client, message: Message):
+        uid = message.from_user.id
+        status_msg = await message.reply(
+            "⚡ **ꜰᴀsᴛ ᴜᴘᴅᴀᴛɪɴɢ ᴀᴄᴄᴏᴜɴᴛs (ɴᴏ ʀᴇ-ʟᴏɢɪɴ)...**"
+        )
+        target_uid = (
+            None
+            if (
+                uid == config.OWNER_ID
+                and len(message.command) > 1
+                and message.command[1].lower() == "all"
+            )
+            else uid
+        )
+        ok, total = await reload_all_user_clients(target_uid)
+        scope = "ᴀʟʟ ᴜsᴇʀs" if target_uid is None else "ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛs"
+        try:
+            await status_msg.edit(
+                f"✅ **ᴀᴄᴄᴏᴜɴᴛs ᴜᴘᴅᴀᴛᴇᴅ ({scope})!**\n"
+                f"• **ᴀᴄᴛɪᴠᴇ / ʀᴇʟᴏᴀᴅᴇᴅ:** `{ok}` / `{total}`"
+            )
+        except Exception:
+            pass
 
     @app.on_message(auth_filter & filters.command("addaccount"), group=0)
     async def add_account_cmd(client: Client, message: Message):
@@ -492,6 +521,7 @@ def register_handlers(app: Client):
             "start",
             "addaccount",
             "accounts",
+            "updateaccs",
             "broadcast",
             "broadcastpm",
             "broadcastall",
