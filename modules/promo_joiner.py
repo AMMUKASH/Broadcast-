@@ -5,6 +5,7 @@ import time
 
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait, InviteRequestSent, UserAlreadyParticipant
+from pyrogram.handlers import MessageHandler
 from pyrogram.types import Message
 
 import config
@@ -40,7 +41,7 @@ def _get_promo_collection():
 
 def _save_links_to_mongo(user_id: int, links: list[str]):
     col = _get_promo_collection()
-    if col is None:
+    if col is None or not links:
         return
     try:
         col.update_one(
@@ -83,7 +84,9 @@ def extract_telegram_links(text: str) -> list[str]:
     return seen
 
 
-async def _try_join_vc_for_link(acc: Client, user_id: int, link: str, resolved_chat_id=None) -> bool:
+async def _try_join_vc_for_link(
+    acc: Client, user_id: int, link: str, resolved_chat_id=None
+) -> bool:
     """Attempts to join the voice chat of the target chat/channel if PyTgCalls is available."""
     if config.PyTgCalls is None or config.MediaStream is None:
         return False
@@ -224,7 +227,6 @@ async def scan_and_request_from_chat(
     collected_links: list[str] = []
     seen_chat_links = processed_links.setdefault(chat_peer, set())
 
-    # Purane + Mongo me saved links bhi shaamil karo taaki sab links process hon
     for old_link in _load_links_from_mongo(user_id):
         if old_link not in collected_links:
             collected_links.append(old_link)
@@ -259,7 +261,9 @@ async def scan_and_request_from_chat(
     for idx, link in enumerate(collected_links, 1):
         seen_chat_links.add(link)
         for client_acc in my_clients:
-            res, vc_ok = await _try_join_or_request(client_acc, link, user_id=user_id, join_vc=True)
+            res, vc_ok = await _try_join_or_request(
+                client_acc, link, user_id=user_id, join_vc=True
+            )
             if vc_ok:
                 vc_cnt += 1
             if res == "joined":
@@ -311,7 +315,6 @@ async def start_live_promo_watch(message: Message, user_id: int, promo_source: s
     watched_promo_chats.setdefault(user_id, set()).add(chat_peer)
     seen_set = processed_links.setdefault(chat_peer, set())
 
-    # Watch start karte hi purane/saved links bhi process karo
     backlog_links = _load_links_from_mongo(user_id)
     try:
         async for msg in acc.get_chat_history(chat_peer, limit=30):
@@ -327,7 +330,9 @@ async def start_live_promo_watch(message: Message, user_id: int, promo_source: s
         for link in backlog_links:
             seen_set.add(link)
             for client_acc in my_clients:
-                await _try_join_or_request(client_acc, link, user_id=user_id, join_vc=True)
+                await _try_join_or_request(
+                    client_acc, link, user_id=user_id, join_vc=True
+                )
                 await asyncio.sleep(random.uniform(1.5, 2.5))
 
     await message.reply(
@@ -351,7 +356,9 @@ def attach_watcher_to_client(client: Client):
         if not chat_id:
             return
 
-        active_watchers = [uid for uid, cset in watched_promo_chats.items() if chat_id in cset]
+        active_watchers = [
+            uid for uid, cset in watched_promo_chats.items() if chat_id in cset
+        ]
         if not active_watchers:
             return
 
@@ -372,7 +379,7 @@ def attach_watcher_to_client(client: Client):
                     await _try_join_or_request(acc, link, user_id=uid, join_vc=True)
                     await asyncio.sleep(random.uniform(2.0, 3.5))
 
-    client.add_handler(_on_new_promo_message, filters.incoming)
+    client.add_handler(MessageHandler(_on_new_promo_message, filters.incoming), group=0)
 
 
 def register_promo_watcher(app=None):
